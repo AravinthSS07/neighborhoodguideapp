@@ -1,7 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'firebase_options.dart';
+import 'services/pilot_seed_service.dart';
 import 'screens/match_vibe_screen.dart';
 import 'screens/pocket_guide_screen.dart';
 import 'screens/add_gem_screen.dart';
@@ -14,7 +17,15 @@ void main() async {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     );
-  } catch (_) {}
+
+    await FirebaseAppCheck.instance.activate(
+      providerAndroid: const AndroidDebugProvider(),
+    );
+
+    await FirebaseAuth.instance.signInAnonymously();
+  } catch (e) {
+    debugPrint('Firebase init error: $e');
+  }
 
   runApp(const NeighborhoodGuideApp());
 }
