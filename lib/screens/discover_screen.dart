@@ -9,8 +9,13 @@ import '../services/spot_service.dart';
 
 class DiscoverScreen extends StatefulWidget {
   final ValueChanged<List<SpotCard>> onOpenWalkWithSpots;
+  final VoidCallback? onOpenProfile;
 
-  const DiscoverScreen({super.key, required this.onOpenWalkWithSpots});
+  const DiscoverScreen({
+    super.key,
+    required this.onOpenWalkWithSpots,
+    this.onOpenProfile,
+  });
 
   @override
   State<DiscoverScreen> createState() => _DiscoverScreenState();
@@ -76,14 +81,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       _isLoading = false;
     });
 
-    final nearby = spots.where(
-      (s) =>
-          LocationService.normalizeStateName(s.state) ==
-          LocationService.normalizeStateName(_activeState),
-    );
-    if (nearby.isEmpty) {
-      _fetchAiSpotsForState(_activeState);
-    }
+    _fetchAiSpotsForState(_activeState);
   }
 
   Future<void> _fetchAiSpotsForState(
@@ -148,9 +146,28 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     }
   }
 
+  bool _isSafeMapsUrl(Uri uri) {
+    if (uri.scheme != 'https' && uri.scheme != 'http') return false;
+    final host = uri.host.toLowerCase();
+    return host.contains('google.') ||
+        host.contains('goo.gl') ||
+        host.contains('maps.app');
+  }
+
   Future<void> _openMapsLink(String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return;
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !_isSafeMapsUrl(uri)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Invalid or unsupported Google Maps link.'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+      return;
+    }
+
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!launched && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -340,6 +357,14 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     return Scaffold(
       appBar: AppBar(
         title: const Text('Explore Local Gems'),
+        actions: [
+          if (widget.onOpenProfile != null)
+            IconButton(
+              icon: const Icon(Icons.account_circle),
+              onPressed: widget.onOpenProfile,
+              tooltip: 'Traveler Profile',
+            ),
+        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
@@ -407,14 +432,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                               _locationStatus = 'Viewing region • $value';
                               _aiSuggestedSpots = [];
                             });
-                            final nearby = _allSpots.where(
-                              (s) =>
-                                  LocationService.normalizeStateName(s.state) ==
-                                  LocationService.normalizeStateName(value),
-                            );
-                            if (nearby.isEmpty) {
-                              _fetchAiSpotsForState(value);
-                            }
+                            _fetchAiSpotsForState(value);
                           }
                         },
                       ),
@@ -423,15 +441,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                 ),
                 const SizedBox(height: 18),
 
-                // Nearby / Within User's Current State
+                // Section 1: Local Verified Gems in Current State
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Expanded(
                       child: Text(
-                        nearbySpots.isNotEmpty
-                            ? 'Local Gems in $_activeState'
-                            : 'Community Gems in $_activeState',
+                        'Local Gems in $_activeState',
                         style: const TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.bold,
@@ -453,7 +469,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                   ...nearbySpots.map(
                     (spot) => _buildSpotCard(spot, nearbySpots),
                   )
-                else ...[
+                else
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -461,84 +477,88 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      'No local gems added in $_activeState yet. Here are authentic cultural highlights discovered by Gemini AI for you:',
+                      'No community gems submitted for $_activeState yet. Be the first to add one in "Add Gem"!',
                       style: TextStyle(
                         fontSize: 13,
                         color: Colors.grey.shade800,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.auto_awesome,
-                              size: 18,
-                              color: Colors.teal.shade800,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                'AI Highlights in $_activeState',
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: _isLoadingAiSpots
-                            ? null
-                            : () => _fetchAiSpotsForState(
-                                  _activeState,
-                                  isShuffle: true,
-                                ),
-                        icon: const Icon(Icons.shuffle, size: 16),
-                        label: const Text('Shuffle Spots'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  if (_isLoadingAiSpots)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 36),
-                      child: Column(
+
+                const SizedBox(height: 24),
+                const Divider(),
+                const SizedBox(height: 12),
+
+                // Section 2: AI Highlights in Current State
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Row(
                         children: [
-                          const CircularProgressIndicator(),
-                          const SizedBox(height: 12),
-                          Text(
-                            'Gemini is discovering tourist highlights in $_activeState...',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: Colors.grey.shade700,
+                          Icon(
+                            Icons.auto_awesome,
+                            size: 18,
+                            color: Colors.teal.shade800,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'AI Highlights in $_activeState',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],
                       ),
-                    )
-                  else if (_aiSuggestedSpots.isNotEmpty)
-                    ..._aiSuggestedSpots.map(
-                      (spot) => _buildSpotCard(spot, _aiSuggestedSpots),
-                    )
-                  else
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 20),
-                      child: Center(
-                        child: OutlinedButton.icon(
-                          onPressed: () => _fetchAiSpotsForState(_activeState),
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('Load AI Highlights'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _isLoadingAiSpots
+                          ? null
+                          : () => _fetchAiSpotsForState(
+                                _activeState,
+                                isShuffle: true,
+                              ),
+                      icon: const Icon(Icons.shuffle, size: 16),
+                      label: const Text('Shuffle Spots'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (_isLoadingAiSpots)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 36),
+                    child: Column(
+                      children: [
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Gemini is discovering tourist highlights in $_activeState...',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Colors.grey.shade700,
+                          ),
                         ),
+                      ],
+                    ),
+                  )
+                else if (_aiSuggestedSpots.isNotEmpty)
+                  ..._aiSuggestedSpots.map(
+                    (spot) => _buildSpotCard(spot, _aiSuggestedSpots),
+                  )
+                else
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 20),
+                    child: Center(
+                      child: OutlinedButton.icon(
+                        onPressed: () => _fetchAiSpotsForState(_activeState),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Load AI Highlights'),
                       ),
                     ),
-                ],
+                  ),
               ],
             ),
     );

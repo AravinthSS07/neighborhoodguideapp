@@ -2,7 +2,30 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     match /spots/{spotId} {
-      allow read, write: if request.auth != null;
+      // Allow read access for authenticated app sessions
+      allow read: if request.auth != null;
+
+      // Disallow clients from deleting documents (prevents database wipes)
+      allow delete: if false;
+
+      // Allow updates ONLY to currentVisitors (prevents tampering with spot content, vibes, or limits)
+      allow update: if request.auth != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentVisitors'])
+        && request.resource.data.currentVisitors is int
+        && request.resource.data.currentVisitors >= 0;
+
+      // Allow creating spots with validated fields and reasonable bounds
+      allow create: if request.auth != null
+        && request.resource.data.spotName is string
+        && request.resource.data.spotName.size() <= 120
+        && request.resource.data.mapsLink is string
+        && request.resource.data.hourlyLimit is int
+        && request.resource.data.currentVisitors is int;
+    }
+
+    match /users/{userId} {
+      // Secure device user profile to authenticated owner
+      allow read, write: if request.auth != null && request.auth.uid == userId;
     }
   }
 }

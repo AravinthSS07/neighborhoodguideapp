@@ -6,7 +6,9 @@ import '../services/photo_helper.dart';
 import '../services/spot_service.dart';
 
 class AddGemScreen extends StatefulWidget {
-  const AddGemScreen({super.key});
+  final VoidCallback? onOpenProfile;
+
+  const AddGemScreen({super.key, this.onOpenProfile});
 
   @override
   State<AddGemScreen> createState() => _AddGemScreenState();
@@ -365,7 +367,17 @@ class _AddGemScreenState extends State<AddGemScreen> {
     LocationService.primaryLanguageForState(_selectedState);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Add a Local Gem')),
+      appBar: AppBar(
+        title: const Text('Add a Local Gem'),
+        actions: [
+          if (widget.onOpenProfile != null)
+            IconButton(
+              icon: const Icon(Icons.account_circle),
+              onPressed: widget.onOpenProfile,
+              tooltip: 'Traveler Profile',
+            ),
+        ],
+      ),
       body: _submittedPreview != null
           ? _buildPreviewCard(_submittedPreview!)
           : SingleChildScrollView(

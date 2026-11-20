@@ -14,12 +14,14 @@ class PocketGuideScreen extends StatefulWidget {
   final List<SpotCard>? initialRoute;
   final VoidCallback? onClearRoute;
   final VoidCallback? onNavigateToMatchVibe;
+  final VoidCallback? onOpenProfile;
 
   const PocketGuideScreen({
     super.key,
     this.initialRoute,
     this.onClearRoute,
     this.onNavigateToMatchVibe,
+    this.onOpenProfile,
   });
 
   @override
@@ -143,9 +145,27 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     return '${trimmed.substring(0, maxLength)}...';
   }
 
+  bool _isSafeMapsUrl(Uri uri) {
+    if (uri.scheme != 'https' && uri.scheme != 'http') return false;
+    final host = uri.host.toLowerCase();
+    return host.contains('google.') ||
+        host.contains('goo.gl') ||
+        host.contains('maps.app');
+  }
+
   Future<void> _openMapsLink(String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return;
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !_isSafeMapsUrl(uri)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Invalid or unsupported Google Maps link.'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+      return;
+    }
 
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!launched && mounted) {
@@ -1116,11 +1136,12 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
       appBar: AppBar(
         title: const Text('Street Pocket Guide'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: _loadSpots,
-            tooltip: 'Refresh Spots',
-          ),
+          if (widget.onOpenProfile != null)
+            IconButton(
+              icon: const Icon(Icons.account_circle),
+              onPressed: widget.onOpenProfile,
+              tooltip: 'Traveler Profile',
+            ),
         ],
       ),
       floatingActionButton: FloatingActionButton(

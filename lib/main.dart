@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
@@ -8,13 +10,20 @@ import 'models/spot_card.dart';
 import 'services/offline_service.dart';
 import 'services/pilot_seed_service.dart';
 import 'services/notification_service.dart';
+import 'services/user_service.dart';
 import 'screens/discover_screen.dart';
 import 'screens/match_vibe_screen.dart';
 import 'screens/pocket_guide_screen.dart';
 import 'screens/add_gem_screen.dart';
+import 'screens/onboarding_chat_screen.dart';
+import 'screens/profile_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+  ]);
   await Hive.initFlutter();
   await Hive.openBox(OfflineService.boxName);
 
@@ -36,7 +45,9 @@ void main() async {
 Future<void> _initBackgroundServices() async {
   try {
     await FirebaseAppCheck.instance.activate(
-      providerAndroid: const AndroidDebugProvider(),
+      providerAndroid: kDebugMode
+          ? const AndroidDebugProvider()
+          : const AndroidPlayIntegrityProvider(),
     );
     await FirebaseAuth.instance.signInAnonymously();
     await PilotSeedService.seedPilotSpots();
@@ -45,8 +56,39 @@ Future<void> _initBackgroundServices() async {
   }
 }
 
-class NeighborhoodGuideApp extends StatelessWidget {
+class NeighborhoodGuideApp extends StatefulWidget {
   const NeighborhoodGuideApp({super.key});
+
+  @override
+  State<NeighborhoodGuideApp> createState() => _NeighborhoodGuideAppState();
+}
+
+class _NeighborhoodGuideAppState extends State<NeighborhoodGuideApp> {
+  bool _isOnboardingCompleted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkOnboarding();
+  }
+
+  void _checkOnboarding() {
+    setState(() {
+      _isOnboardingCompleted = UserService().hasCompletedOnboarding();
+    });
+  }
+
+  void _handleOnboardingCompleted() {
+    setState(() {
+      _isOnboardingCompleted = true;
+    });
+  }
+
+  void _handleResetOnboarding() {
+    setState(() {
+      _isOnboardingCompleted = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -57,13 +99,17 @@ class NeighborhoodGuideApp extends StatelessWidget {
         colorSchemeSeed: Colors.teal,
         useMaterial3: true,
       ),
-      home: const MainNavigationShell(),
+      home: _isOnboardingCompleted
+          ? MainNavigationShell(onResetOnboarding: _handleResetOnboarding)
+          : OnboardingChatScreen(onCompleted: _handleOnboardingCompleted),
     );
   }
 }
 
 class MainNavigationShell extends StatefulWidget {
-  const MainNavigationShell({super.key});
+  final VoidCallback? onResetOnboarding;
+
+  const MainNavigationShell({super.key, this.onResetOnboarding});
 
   @override
   State<MainNavigationShell> createState() => _MainNavigationShellState();
@@ -104,17 +150,36 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     });
   }
 
+  void _openProfile(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ProfileScreen(
+          onResetOnboarding: widget.onResetOnboarding,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final screens = [
-      DiscoverScreen(onOpenWalkWithSpots: _openPocketGuideWithRoute),
-      MatchVibeScreen(onStartWalk: _openPocketGuideWithRoute),
+      DiscoverScreen(
+        onOpenWalkWithSpots: _openPocketGuideWithRoute,
+        onOpenProfile: () => _openProfile(context),
+      ),
+      MatchVibeScreen(
+        onStartWalk: _openPocketGuideWithRoute,
+        onOpenProfile: () => _openProfile(context),
+      ),
       PocketGuideScreen(
         initialRoute: _customRoute,
         onClearRoute: _clearRoute,
         onNavigateToMatchVibe: _navigateToMatchVibe,
+        onOpenProfile: () => _openProfile(context),
       ),
-      const AddGemScreen(),
+      AddGemScreen(
+        onOpenProfile: () => _openProfile(context),
+      ),
     ];
 
     return Scaffold(
