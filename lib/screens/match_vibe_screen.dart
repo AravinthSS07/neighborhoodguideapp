@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
 import '../services/crowd_service.dart';
+import '../services/notification_service.dart';
 import '../services/spot_service.dart';
 
 class MatchVibeScreen extends StatefulWidget {
@@ -65,7 +66,7 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
           content: Text(
             'No other quiet spots matching your group size. You can pick from the crowded list below.',
           ),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
       return;
@@ -94,7 +95,7 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Swapped stop ${index + 1} to ${replacement.spotName}'),
-        duration: const Duration(seconds: 5),
+        duration: const Duration(seconds: 2),
         action: SnackBarAction(
           label: 'Undo',
           onPressed: () {
@@ -143,12 +144,18 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
 
       if (!mounted) return;
 
+      NotificationService().showLiveWalkNotification(
+        stopCount: updatedSpots.length,
+        firstStopName:
+            updatedSpots.isNotEmpty ? updatedSpots.first.spotName : 'First Stop',
+      );
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Checked into ${updatedSpots.length} stops! Walk started in Pocket Guide.',
+            'Checked into ${updatedSpots.length} stops! Trip started in Pocket Guide.',
           ),
-          duration: const Duration(seconds: 5),
+          duration: const Duration(seconds: 2),
           backgroundColor: Colors.teal.shade800,
         ),
       );
@@ -220,7 +227,7 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('${spot.spotName} added to your route.'),
-        duration: const Duration(seconds: 5),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -245,7 +252,7 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Could not open Google Maps link.'),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
     }
@@ -383,7 +390,7 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
                           )
                         : const Icon(Icons.directions_walk, size: 18),
                     label:
-                        Text(_isStartingWalk ? 'Checking In...' : 'Start Walk'),
+                        Text(_isStartingWalk ? 'Checking In...' : 'Start Trip'),
                   ),
               ],
             ),

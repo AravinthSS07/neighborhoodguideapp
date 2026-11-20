@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
 import '../services/gemini_service.dart';
+import '../services/notification_service.dart';
 import '../services/offline_service.dart';
 import '../services/photo_helper.dart';
 import '../services/spot_service.dart';
@@ -151,7 +152,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Could not open Google Maps link.'),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
     }
@@ -171,8 +172,10 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     await _tts.speak(text);
   }
 
-  void _openOfflineSignScanner() {
-    String? extractedText;
+  void _openSignAndMenuReader() {
+    final picker = ImagePicker();
+    SignMenuResult? geminiResult;
+    String? fallbackText;
     String? scanError;
     bool isScanning = false;
 
@@ -187,17 +190,50 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
               setModalState(() {
                 isScanning = true;
                 scanError = null;
+                geminiResult = null;
+                fallbackText = null;
               });
 
               try {
-                final text = await _offlineService.scanSignOrMenuOffline(
+                final image = await picker.pickImage(
                   source: source,
+                  maxWidth: 1280,
+                  imageQuality: 85,
                 );
-                if (!context.mounted) return;
-                setModalState(() {
-                  isScanning = false;
-                  extractedText = text;
-                });
+                if (image == null) {
+                  setModalState(() => isScanning = false);
+                  return;
+                }
+
+                final bytes = await image.readAsBytes();
+
+                try {
+                  final activeState = _displayedSpots.isNotEmpty
+                      ? _displayedSpots.first.state
+                      : null;
+                  final result = await _geminiService
+                      .readSignOrMenuWithGemini(
+                        imageBytes: bytes,
+                        currentState: activeState,
+                      )
+                      .timeout(const Duration(seconds: 12));
+
+                  if (!context.mounted) return;
+                  setModalState(() {
+                    isScanning = false;
+                    geminiResult = result;
+                  });
+                } catch (_) {
+                  // Fallback to on-device edge OCR
+                  final ocrText = await _offlineService.scanSignOrMenuOffline(
+                    source: source,
+                  );
+                  if (!context.mounted) return;
+                  setModalState(() {
+                    isScanning = false;
+                    fallbackText = ocrText;
+                  });
+                }
               } catch (e) {
                 if (!context.mounted) return;
                 setModalState(() {
@@ -218,7 +254,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                       children: [
                         const Expanded(
                           child: Text(
-                            'Offline Sign & Menu Reader',
+                            'Scan and Menu Reader',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
@@ -233,21 +269,33 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                           decoration: BoxDecoration(
                             color: Colors.teal.shade50,
                             borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.teal.shade200),
                           ),
-                          child: Text(
-                            'On-Device Edge OCR',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.teal.shade900,
-                            ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.auto_awesome,
+                                size: 12,
+                                color: Colors.teal.shade800,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Gemini Multilingual',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.teal.shade900,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Snap or pick a photo of a menu, price board, or street sign to read it offline.',
+                      'Snap or pick any street sign, price board, or local-language menu to translate and explain it.',
                       style: TextStyle(
                         fontSize: 12,
                         color: Colors.grey.shade700,
@@ -280,15 +328,24 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                     const SizedBox(height: 14),
                     if (isScanning)
                       const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 20),
-                        child: Center(child: CircularProgressIndicator()),
+                        padding: EdgeInsets.symmetric(vertical: 24),
+                        child: Column(
+                          children: [
+                            CircularProgressIndicator(),
+                            SizedBox(height: 12),
+                            Text(
+                              'Analyzing sign and translating with Gemini...',
+                              style: TextStyle(fontSize: 13),
+                            ),
+                          ],
+                        ),
                       )
                     else if (scanError != null)
                       Text(
                         scanError!,
                         style: TextStyle(color: Colors.orange.shade900),
                       )
-                    else if (extractedText != null)
+                    else if (geminiResult != null)
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
@@ -299,8 +356,101 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.teal.shade100,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    geminiResult!.detectedLanguage,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.teal.shade900,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
                             const Text(
-                              'Extracted Text:',
+                              'English Translation:',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            SelectableText(
+                              geminiResult!.englishTranslation,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.teal.shade900,
+                              ),
+                            ),
+                            if (geminiResult!.originalText.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              const Text(
+                                'Original Text:',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              SelectableText(
+                                geminiResult!.originalText,
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ],
+                            if (geminiResult!.practicalNotes.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              const Text(
+                                'Dish, Price & Travel Notes:',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                geminiResult!.practicalNotes,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Colors.grey.shade800,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              onPressed: () =>
+                                  _speakText(geminiResult!.readAloudText),
+                              icon: const Icon(Icons.volume_up, size: 18),
+                              label: const Text('Read Aloud'),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (fallbackText != null)
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.grey.shade300),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Offline Text Detected:',
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold,
@@ -308,15 +458,15 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                             ),
                             const SizedBox(height: 6),
                             SelectableText(
-                              extractedText!.isEmpty
-                                  ? 'No readable text detected in this image.'
-                                  : extractedText!,
+                              fallbackText!.isEmpty
+                                  ? 'No readable text detected.'
+                                  : fallbackText!,
                               style: const TextStyle(fontSize: 14),
                             ),
-                            if (extractedText!.isNotEmpty) ...[
+                            if (fallbackText!.isNotEmpty) ...[
                               const SizedBox(height: 10),
                               OutlinedButton.icon(
-                                onPressed: () => _speakText(extractedText!),
+                                onPressed: () => _speakText(fallbackText!),
                                 icon: const Icon(Icons.volume_up, size: 18),
                                 label: const Text('Read Aloud'),
                               ),
@@ -341,7 +491,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
           content: Text(
             'No active walk to save. Build a route in Match Vibe first.',
           ),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
       return;
@@ -354,7 +504,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Walk, photos & greeting cards saved for Airplane Mode!'),
-        duration: Duration(seconds: 5),
+        duration: Duration(seconds: 2),
       ),
     );
   }
@@ -365,7 +515,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Offline vault downloads cleared from device storage.'),
-        duration: Duration(seconds: 5),
+        duration: Duration(seconds: 2),
       ),
     );
   }
@@ -401,12 +551,13 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                       color: Colors.teal.shade800,
                     ),
                   ),
-                  title: const Text('Offline Sign & Menu Reader'),
-                  subtitle:
-                      const Text('On-device OCR scanner with audio readout'),
+                  title: const Text('Scan and Menu Reader'),
+                  subtitle: const Text(
+                    'Translate signs & menus in various languages with Gemini AI',
+                  ),
                   onTap: () {
                     Navigator.of(ctx).pop();
-                    _openOfflineSignScanner();
+                    _openSignAndMenuReader();
                   },
                 ),
                 ListTile(
@@ -854,7 +1005,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
           content: Text(
             'No backup spots left! Add a new gem or reset crowd counts.',
           ),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
       return;
@@ -887,7 +1038,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Plan B: Swapped to ${replacement.spotName}'),
-        duration: const Duration(seconds: 5),
+        duration: const Duration(seconds: 2),
         action: SnackBarAction(
           label: 'Undo',
           onPressed: () {
@@ -910,9 +1061,9 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Stop Walk Route?'),
+        title: const Text('Stop Trip?'),
         content: const Text(
-          'Are you sure you want to stop this route? Your active walk will be ended.',
+          'Are you sure you want to stop this trip? Your active trip will be ended.',
         ),
         actions: [
           TextButton(
@@ -924,13 +1075,14 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
               backgroundColor: Colors.red.shade700,
             ),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Stop Route'),
+            child: const Text('Stop Trip'),
           ),
         ],
       ),
     );
 
     if (confirmed == true && mounted) {
+      NotificationService().cancelWalkNotification();
       await _offlineService.clearActiveWalk();
       widget.onClearRoute?.call();
       setState(() {
@@ -941,9 +1093,9 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Walk ended. Hope you enjoyed exploring the neighborhood!',
+            'Trip ended. Hope you enjoyed exploring the neighborhood!',
           ),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
     }
@@ -1002,7 +1154,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                             ),
                             const SizedBox(height: 16),
                             const Text(
-                              'No Active Walk Route',
+                              'No Active Trip',
                               style: TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.bold,
@@ -1080,7 +1232,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Active Walk (${_displayedSpots.length} Stops)',
+                            'Active Trip (${_displayedSpots.length} Stops)',
                             style: const TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.bold,
@@ -1108,7 +1260,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                         onPressed: _confirmAndStopRoute,
                         icon: const Icon(Icons.stop_circle, size: 16),
                         label: const Text(
-                          'Stop Route',
+                          'Stop Trip',
                           style: TextStyle(fontSize: 12),
                         ),
                       ),

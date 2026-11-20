@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
+import '../services/gemini_service.dart';
 import '../services/location_service.dart';
 import '../services/offline_service.dart';
 import '../services/photo_helper.dart';
@@ -15,20 +16,44 @@ class DiscoverScreen extends StatefulWidget {
   State<DiscoverScreen> createState() => _DiscoverScreenState();
 }
 
-class _DiscoverScreenState extends State<DiscoverScreen> {
+class _DiscoverScreenState extends State<DiscoverScreen>
+    with WidgetsBindingObserver {
   final LocationService _locationService = LocationService();
   final OfflineService _offlineService = OfflineService();
+  final GeminiService _geminiService = GeminiService();
+
+  /// Volatile in-memory session cache for AI suggestions. Cleared immediately on app close/detach.
+  static final Map<String, List<SpotCard>> _sessionAiSpotsCache = {};
 
   List<SpotCard> _allSpots = [];
+  List<SpotCard> _aiSuggestedSpots = [];
   String _activeState = 'Dadra and Nagar Haveli and Daman and Diu';
   String _locationStatus = 'Detecting your live GPS location...';
   bool _isGpsLocked = false;
   bool _isLoading = true;
+  bool _isLoadingAiSpots = false;
+  int _shuffleSeed = 0;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initLocationAndSpots();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    // When the application is detached, closing, or quitting, release RAM immediately
+    if (state == AppLifecycleState.detached) {
+      _sessionAiSpotsCache.clear();
+    }
   }
 
   Future<void> _initLocationAndSpots() async {
@@ -50,6 +75,61 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       _allSpots = spots;
       _isLoading = false;
     });
+
+    final nearby = spots.where(
+      (s) =>
+          LocationService.normalizeStateName(s.state) ==
+          LocationService.normalizeStateName(_activeState),
+    );
+    if (nearby.isEmpty) {
+      _fetchAiSpotsForState(_activeState);
+    }
+  }
+
+  Future<void> _fetchAiSpotsForState(
+    String state, {
+    bool isShuffle = false,
+  }) async {
+    final cacheKey = LocationService.normalizeStateName(state);
+
+    // If not explicitly shuffling, serve directly from RAM cache if already present
+    if (!isShuffle &&
+        _sessionAiSpotsCache.containsKey(cacheKey) &&
+        _sessionAiSpotsCache[cacheKey]!.isNotEmpty) {
+      setState(() {
+        _aiSuggestedSpots = _sessionAiSpotsCache[cacheKey]!;
+        _isLoadingAiSpots = false;
+      });
+      return;
+    }
+
+    if (_isLoadingAiSpots) return;
+    setState(() {
+      _isLoadingAiSpots = true;
+      if (isShuffle) _shuffleSeed++;
+    });
+
+    try {
+      final aiSpots = await _geminiService.generateTouristSpotsForState(
+        state: state,
+        count: 4,
+        seed: _shuffleSeed,
+      );
+      if (!mounted) return;
+
+      // Store in volatile session RAM cache
+      _sessionAiSpotsCache[cacheKey] = aiSpots;
+
+      setState(() {
+        _aiSuggestedSpots = aiSpots;
+        _isLoadingAiSpots = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isLoadingAiSpots = false;
+      });
+    }
   }
 
   Future<List<SpotCard>> _fetchSpotsWithOfflineFallback() async {
@@ -68,17 +148,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
-  Future<void> _refreshGpsOnly() async {
-    setState(() => _locationStatus = 'Refreshing GPS location...');
-    final loc = await _locationService.detectCurrentUserState();
-    if (!mounted) return;
-    setState(() {
-      _activeState = loc.state;
-      _locationStatus = loc.statusNote;
-      _isGpsLocked = loc.isFromGps;
-    });
-  }
-
   Future<void> _openMapsLink(String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null) return;
@@ -87,7 +156,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Could not open Google Maps link.'),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
     }
@@ -263,194 +332,215 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final nearbySpots = _allSpots
         .where(
           (s) =>
-      LocationService.normalizeStateName(s.state) ==
-          LocationService.normalizeStateName(_activeState),
-    )
-        .toList();
-
-    final otherStateSpots = _allSpots
-        .where(
-          (s) =>
-      LocationService.normalizeStateName(s.state) !=
-          LocationService.normalizeStateName(_activeState),
-    )
+              LocationService.normalizeStateName(s.state) ==
+              LocationService.normalizeStateName(_activeState),
+        )
         .toList();
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Explore Local Gems'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.my_location),
-            onPressed: _refreshGpsOnly,
-            tooltip: 'Detect Live GPS State',
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: _initLocationAndSpots,
-            tooltip: 'Refresh Spots',
-          ),
-        ],
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          // Active GPS / Region Selector Card
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.teal.shade50,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.teal.shade200),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              padding: const EdgeInsets.all(16),
               children: [
+                // Active GPS / Region Selector Card
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.teal.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.teal.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            _isGpsLocked
+                                ? Icons.gps_fixed
+                                : Icons.location_searching,
+                            size: 16,
+                            color: Colors.teal.shade800,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _locationStatus,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.teal.shade900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        initialValue: _activeState,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Current State / Region Filter',
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: LocationService.indianStatesAndUTs.map((state) {
+                          return DropdownMenuItem<String>(
+                            value: state,
+                            child: Text(
+                              state,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          );
+                        }).toList(),
+                        onChanged: (value) {
+                          if (value != null) {
+                            setState(() {
+                              _activeState = value;
+                              _isGpsLocked = false;
+                              _locationStatus = 'Viewing region • $value';
+                              _aiSuggestedSpots = [];
+                            });
+                            final nearby = _allSpots.where(
+                              (s) =>
+                                  LocationService.normalizeStateName(s.state) ==
+                                  LocationService.normalizeStateName(value),
+                            );
+                            if (nearby.isEmpty) {
+                              _fetchAiSpotsForState(value);
+                            }
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+
+                // Nearby / Within User's Current State
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Icon(
-                      _isGpsLocked
-                          ? Icons.gps_fixed
-                          : Icons.location_searching,
-                      size: 16,
-                      color: Colors.teal.shade800,
-                    ),
-                    const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        _locationStatus,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.teal.shade900,
+                        nearbySpots.isNotEmpty
+                            ? 'Local Gems in $_activeState'
+                            : 'Community Gems in $_activeState',
+                        style: const TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
                         ),
+                      ),
+                    ),
+                    Text(
+                      '${nearbySpots.length} spots',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.teal.shade800,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  initialValue: _activeState,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Current State / Region Filter',
-                    filled: true,
-                    fillColor: Colors.white,
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: LocationService.indianStatesAndUTs.map((state) {
-                    return DropdownMenuItem<String>(
-                      value: state,
-                      child: Text(
-                        state,
-                        overflow: TextOverflow.ellipsis,
+                const SizedBox(height: 10),
+                if (nearbySpots.isNotEmpty)
+                  ...nearbySpots.map(
+                    (spot) => _buildSpotCard(spot, nearbySpots),
+                  )
+                else ...[
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade100,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      'No local gems added in $_activeState yet. Here are authentic cultural highlights discovered by Gemini AI for you:',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: Colors.grey.shade800,
                       ),
-                    );
-                  }).toList(),
-                  onChanged: (value) {
-                    if (value != null) {
-                      setState(() {
-                        _activeState = value;
-                        _isGpsLocked = false;
-                        _locationStatus = 'Viewing region • $value';
-                      });
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-
-          // Section 1: Nearby / Within User's Current State
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  'Near You in $_activeState',
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              Text(
-                '${nearbySpots.length} spots',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.teal.shade800,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          if (nearbySpots.isEmpty)
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade100,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(
-                'No local gems added in $_activeState yet. Tap "Add Gem" to submit the first spot here, or browse other states below!',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Colors.grey.shade800,
-                ),
-              ),
-            )
-          else
-            ...nearbySpots.map(
-                  (spot) => _buildSpotCard(spot, nearbySpots),
-            ),
-
-          // Section 2: Other Spots Across India
-          if (otherStateSpots.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            const Divider(),
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Explore Other States',
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                ),
-                Text(
-                  '${otherStateSpots.length} spots',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Colors.grey.shade700,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.auto_awesome,
+                              size: 18,
+                              color: Colors.teal.shade800,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'AI Highlights in $_activeState',
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _isLoadingAiSpots
+                            ? null
+                            : () => _fetchAiSpotsForState(
+                                  _activeState,
+                                  isShuffle: true,
+                                ),
+                        icon: const Icon(Icons.shuffle, size: 16),
+                        label: const Text('Shuffle Spots'),
+                      ),
+                    ],
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  if (_isLoadingAiSpots)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 36),
+                      child: Column(
+                        children: [
+                          const CircularProgressIndicator(),
+                          const SizedBox(height: 12),
+                          Text(
+                            'Gemini is discovering tourist highlights in $_activeState...',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.grey.shade700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (_aiSuggestedSpots.isNotEmpty)
+                    ..._aiSuggestedSpots.map(
+                      (spot) => _buildSpotCard(spot, _aiSuggestedSpots),
+                    )
+                  else
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 20),
+                      child: Center(
+                        child: OutlinedButton.icon(
+                          onPressed: () => _fetchAiSpotsForState(_activeState),
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Load AI Highlights'),
+                        ),
+                      ),
+                    ),
+                ],
               ],
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Hidden neighborhood spots curated by locals outside $_activeState.',
-              style: TextStyle(
-                fontSize: 12,
-                color: Colors.grey.shade700,
-              ),
-            ),
-            const SizedBox(height: 10),
-            ...otherStateSpots.map(
-                  (spot) => _buildSpotCard(spot, otherStateSpots),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }

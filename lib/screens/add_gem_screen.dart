@@ -49,7 +49,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Maximum 2 street photos allowed per spot.'),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
       return;
@@ -68,7 +68,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(e.toString()),
-            duration: const Duration(seconds: 5),
+            duration: const Duration(seconds: 2),
           ),
         );
       }
@@ -82,7 +82,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please select at least 1 vibe for this place.'),
-          duration: Duration(seconds: 5),
+          duration: Duration(seconds: 2),
         ),
       );
       return;
@@ -123,7 +123,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Verification & submission failed: $e'),
-            duration: const Duration(seconds: 5),
+            duration: const Duration(seconds: 2),
           ),
         );
       }
@@ -137,7 +137,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Verified local gem saved!'),
-        duration: Duration(seconds: 5),
+        duration: Duration(seconds: 2),
       ),
     );
   }
@@ -523,7 +523,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
                                 content: Text(
                                   'You can pick up to 3 vibes.',
                                 ),
-                                duration: Duration(seconds: 5),
+                                duration: Duration(seconds: 2),
                               ),
                             );
                           }

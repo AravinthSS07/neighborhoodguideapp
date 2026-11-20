@@ -4,6 +4,22 @@ import 'package:flutter/foundation.dart';
 import '../models/spot_card.dart';
 import 'location_service.dart';
 
+class SignMenuResult {
+  final String detectedLanguage;
+  final String originalText;
+  final String englishTranslation;
+  final String practicalNotes;
+  final String readAloudText;
+
+  const SignMenuResult({
+    required this.detectedLanguage,
+    required this.originalText,
+    required this.englishTranslation,
+    required this.practicalNotes,
+    required this.readAloudText,
+  });
+}
+
 class StreetPhraseResult {
   final String detectedLanguage;
   final String localScript;
@@ -252,6 +268,125 @@ Return ONLY valid JSON with this exact schema:
       etiquetteNote: parsed['etiquetteNote']?.toString().trim() ??
           'Greet warmly before asking.',
     );
+  }
+
+  /// Analyzes signs, shop fronts, and menus using Gemini Multimodal Vision across languages.
+  Future<SignMenuResult> readSignOrMenuWithGemini({
+    required Uint8List imageBytes,
+    String? currentState,
+  }) async {
+    final regionContext = (currentState != null && currentState.isNotEmpty)
+        ? 'The photo is taken in the state/region of $currentState, India.'
+        : 'The photo is taken in India.';
+
+    final prompt = '''
+You are an expert multilingual travel vision assistant. $regionContext
+Analyze this image of a street sign, shop signboard, restaurant menu, price board, or notice board:
+1. Detect any languages or scripts present (e.g. Tamil, Hindi, Kannada, Telugu, Bengali, Marathi, Gujarati, English, Urdu, etc.).
+2. Transcribe the visible text accurately.
+3. Translate all non-English text into natural, easy-to-understand English.
+4. Provide practical traveler notes (highlight dishes, vegetarian vs. non-vegetarian cues, pricing, operating hours, directions, or cultural context).
+5. Provide a short, polite 2-sentence summary suitable for Text-to-Speech reading aloud.
+
+Return ONLY valid JSON matching this schema:
+{
+  "detectedLanguage": "Name of language(s) and script detected",
+  "originalText": "Exact text visible on the sign or menu",
+  "englishTranslation": "Complete English translation",
+  "practicalNotes": "Concise bullet points or tips on food, prices, or directions",
+  "readAloudText": "Two clear sentences summarizing what this sign or menu means"
+}
+''';
+
+    final parts = <Part>[
+      TextPart(prompt),
+      InlineDataPart('image/jpeg', imageBytes),
+    ];
+
+    final response = await _generateWithFallback([Content.multi(parts)]);
+    final rawText = response.text ?? '{}';
+    final cleaned = _extractJsonObject(rawText);
+    final Map<String, dynamic> parsed = jsonDecode(cleaned);
+
+    return SignMenuResult(
+      detectedLanguage:
+          parsed['detectedLanguage']?.toString() ?? 'Multiple Languages',
+      originalText: parsed['originalText']?.toString() ?? '',
+      englishTranslation:
+          parsed['englishTranslation']?.toString() ?? 'No text recognized.',
+      practicalNotes: parsed['practicalNotes']?.toString() ?? '',
+      readAloudText: parsed['readAloudText']?.toString() ??
+          (parsed['englishTranslation']?.toString() ?? ''),
+    );
+  }
+
+  /// Generates top tourist and cultural highlights for a given Indian State when no local gems exist.
+  Future<List<SpotCard>> generateTouristSpotsForState({
+    required String state,
+    int count = 4,
+    int seed = 0,
+  }) async {
+    final localLang = LocationService.primaryLanguageForState(state);
+
+    final prompt = '''
+You are a hyperlocal travel expert on India. Generate $count authentic, culturally rich, and must-visit tourist and heritage spots located specifically in the Indian State/UT of "$state" (variety shuffle seed #$seed).
+Do NOT generate generic or commercial shopping malls. Focus on famous historical landmarks, revered temple courtyards, heritage streets, handicraft alleys, or scenic promenades in $state.
+
+Allowed vibeTags: ["Street Food", "Local Coffee", "Local Crafts", "Heritage", "Quiet Walk", "Slow Pace"]
+
+Return ONLY valid JSON with this exact schema:
+{
+  "spots": [
+    {
+      "spotName": "Accurate landmark or venue name",
+      "openHours": "Standard visiting hours e.g. 6:00 AM - 8:00 PM",
+      "infoParagraph": "Engaging 2-3 sentence description of the history and experience",
+      "practicalTips": "One practical traveler tip regarding entry, timing, or etiquette",
+      "greetingCard": "Polite greeting phrase in $localLang with English meaning",
+      "vibeTags": ["Heritage", "Quiet Walk"],
+      "mapsQuery": "Spot Name and City"
+    }
+  ]
+}
+''';
+
+    final response = await _generateWithFallback([Content.text(prompt)]);
+    final rawText = response.text ?? '{}';
+    final cleaned = _extractJsonObject(rawText);
+    final Map<String, dynamic> parsed = jsonDecode(cleaned);
+    final list = parsed['spots'] as List<dynamic>? ?? [];
+
+    return list.asMap().entries.map((entry) {
+      final index = entry.key;
+      final map = entry.value as Map<String, dynamic>;
+      final spotName = map['spotName']?.toString().trim() ?? 'State Landmark';
+      final query =
+          map['mapsQuery']?.toString().trim() ?? '$spotName, $state';
+      final encodedQuery = Uri.encodeComponent(query);
+
+      final vibes = map['vibeTags'] is List
+          ? List<String>.from(map['vibeTags'])
+          : <String>['Heritage'];
+
+      return SpotCard(
+        id: 'ai_${state.toLowerCase().replaceAll(' ', '_')}_${seed}_$index',
+        state: state,
+        mapsLink: 'https://maps.google.com/?q=$encodedQuery',
+        infoParagraph: map['infoParagraph']?.toString().trim() ??
+            'A noteworthy cultural highlight in $state.',
+        photoUrls: const [],
+        spotName: spotName,
+        openHours: map['openHours']?.toString().trim() ?? 'Hours vary',
+        practicalTips: map['practicalTips']?.toString().trim() ??
+            'Best visited during morning or sunset hours.',
+        greetingCard: map['greetingCard']?.toString().trim() ?? 'Namaste!',
+        isTouristTrap: false,
+        hourlyLimit: 10,
+        currentVisitors: 1,
+        vibeTags: vibes.isNotEmpty ? vibes : ['Heritage', 'Quiet Walk'],
+        isVerified: true,
+      );
+    }).toList();
   }
 
   String _extractJsonObject(String text) {

@@ -7,6 +7,7 @@ import 'firebase_options.dart';
 import 'models/spot_card.dart';
 import 'services/offline_service.dart';
 import 'services/pilot_seed_service.dart';
+import 'services/notification_service.dart';
 import 'screens/discover_screen.dart';
 import 'screens/match_vibe_screen.dart';
 import 'screens/pocket_guide_screen.dart';
@@ -21,18 +22,27 @@ void main() async {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     );
-
-    await FirebaseAppCheck.instance.activate(
-      providerAndroid: const AndroidDebugProvider(),
-    );
-
-    await FirebaseAuth.instance.signInAnonymously();
-    await PilotSeedService.seedPilotSpots();
   } catch (e) {
     debugPrint('Offline or Firebase init skipped: $e');
   }
 
+  // Launch UI immediately so the user never sees a black/blank waiting screen
   runApp(const NeighborhoodGuideApp());
+
+  // Run remote authentication and seed checks in the background without blocking the UI
+  _initBackgroundServices();
+}
+
+Future<void> _initBackgroundServices() async {
+  try {
+    await FirebaseAppCheck.instance.activate(
+      providerAndroid: const AndroidDebugProvider(),
+    );
+    await FirebaseAuth.instance.signInAnonymously();
+    await PilotSeedService.seedPilotSpots();
+  } catch (e) {
+    debugPrint('Background services init skipped: $e');
+  }
 }
 
 class NeighborhoodGuideApp extends StatelessWidget {
@@ -63,6 +73,17 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
   int _selectedIndex = 0; // Opens on Explore (DiscoverScreen)
   List<SpotCard>? _customRoute;
 
+  @override
+  void initState() {
+    super.initState();
+    NotificationService().initialize(
+      onStopWalk: () {
+        _clearRoute();
+        OfflineService().clearActiveWalk();
+      },
+    );
+  }
+
   void _openPocketGuideWithRoute(List<SpotCard> route) {
     setState(() {
       _customRoute = route;
@@ -71,6 +92,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
   }
 
   void _clearRoute() {
+    NotificationService().cancelWalkNotification();
     setState(() {
       _customRoute = null;
     });
