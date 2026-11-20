@@ -19,9 +19,18 @@ class GeminiService {
 
   Future<SpotCard> verifySpotWithGemini(SpotCard draft) async {
     final prompt = '''
-You are a hyperlocal neighborhood travel verifier. Analyze the submitted Google Maps link and local resident description below.
-Use Google Maps knowledge to verify the place, infer realistic operating hours, extract actionable street-level advice, write a polite local-language greeting or order phrase for the shopkeeper, assign up to 3 vibe tags, and flag whether it is a famous overcrowded tourist trap.
+You are a hyperlocal neighborhood travel verifier. A local resident submitted a neighborhood spot with the details below.
+Cross-verify ALL submitted fields (Place Name, Working Hours, Vibe Tags, Google Maps Link, and Resident Description) using your Google Maps and local neighborhood knowledge:
+- Confirm or refine the Place Name so it matches the actual venue at the Google Maps link.
+- Verify or standardize the Working Hours (e.g., "4:30 PM - 8:30 PM") if the user's entry looks incomplete or inaccurate.
+- Validate the user's chosen Vibe Tags against the actual place and description (keep accurate ones, add/replace from the allowed list if needed, up to 3 tags).
+- Extract one concise, actionable street-level practical tip (cash-only, best arrival window, entry cue, etc.).
+- Write a polite local-language greeting or order phrase with its English meaning.
+- Flag whether this is an overcrowded commercial tourist trap.
 
+Submitted Place Name: ${draft.spotName}
+Submitted Working Hours: ${draft.openHours}
+Submitted Vibe Tags: ${jsonEncode(draft.vibeTags)}
 Google Maps Link: ${draft.mapsLink}
 Resident Info Paragraph: ${draft.infoParagraph}
 
@@ -29,8 +38,8 @@ Allowed vibeTags: ["Street Food", "Local Coffee", "Local Crafts", "Heritage", "Q
 
 Return ONLY valid JSON with this exact schema:
 {
-  "spotName": "Short accurate name of the place",
-  "openHours": "Typical hours e.g. 4:30 PM - 8:30 PM",
+  "spotName": "Verified accurate name of the place",
+  "openHours": "Verified hours e.g. 4:30 PM - 8:30 PM",
   "practicalTips": "One concise sentence on cash, timing, or entry tips",
   "greetingCard": "Short polite local-language phrase with English meaning",
   "vibeTags": ["Tag1", "Tag2"],
@@ -41,7 +50,8 @@ Return ONLY valid JSON with this exact schema:
 
     final List<Part> parts = [TextPart(prompt)];
 
-    if (draft.photoUrls.isNotEmpty && !draft.photoUrls.first.startsWith('http')) {
+    if (draft.photoUrls.isNotEmpty &&
+        !draft.photoUrls.first.startsWith('http')) {
       try {
         final rawBase64 = draft.photoUrls.first.contains(',')
             ? draft.photoUrls.first.split(',').last.trim()
@@ -57,6 +67,10 @@ Return ONLY valid JSON with this exact schema:
       final cleanedJson = _extractJsonObject(rawText);
       final Map<String, dynamic> parsed = jsonDecode(cleanedJson);
 
+      final verifiedVibes = parsed['vibeTags'] is List
+          ? List<String>.from(parsed['vibeTags'])
+          : draft.vibeTags;
+
       return SpotCard(
         id: draft.id,
         mapsLink: draft.mapsLink,
@@ -64,16 +78,16 @@ Return ONLY valid JSON with this exact schema:
         photoUrls: draft.photoUrls,
         spotName: parsed['spotName']?.toString().trim().isNotEmpty == true
             ? parsed['spotName'].toString().trim()
-            : 'Verified Neighborhood Gem',
-        openHours: parsed['openHours']?.toString() ?? 'Check Maps for hours',
+            : draft.spotName,
+        openHours: parsed['openHours']?.toString().trim().isNotEmpty == true
+            ? parsed['openHours'].toString().trim()
+            : draft.openHours,
         practicalTips: parsed['practicalTips']?.toString() ?? '',
         greetingCard: parsed['greetingCard']?.toString() ?? '',
         isTouristTrap: parsed['isTouristTrap'] == true,
         hourlyLimit: (parsed['hourlyLimit'] is int) ? parsed['hourlyLimit'] : 6,
         currentVisitors: 0,
-        vibeTags: parsed['vibeTags'] is List
-            ? List<String>.from(parsed['vibeTags'])
-            : ['Quiet Walk'],
+        vibeTags: verifiedVibes.isNotEmpty ? verifiedVibes : ['Quiet Walk'],
       );
     } catch (e) {
       debugPrint('Gemini verification error: $e');
@@ -82,14 +96,14 @@ Return ONLY valid JSON with this exact schema:
         mapsLink: draft.mapsLink,
         infoParagraph: draft.infoParagraph,
         photoUrls: draft.photoUrls,
-        spotName: 'Verified Local Spot',
-        openHours: '9:00 AM - 7:00 PM',
+        spotName: draft.spotName.isNotEmpty ? draft.spotName : 'Verified Local Spot',
+        openHours: draft.openHours.isNotEmpty ? draft.openHours : '9:00 AM - 7:00 PM',
         practicalTips: 'Carry small cash denominations. Best visited off-peak.',
         greetingCard: 'Vanakkam! / Namaste!',
         isTouristTrap: false,
         hourlyLimit: 6,
         currentVisitors: 0,
-        vibeTags: ['Quiet Walk'],
+        vibeTags: draft.vibeTags.isNotEmpty ? draft.vibeTags : ['Quiet Walk'],
       );
     }
   }

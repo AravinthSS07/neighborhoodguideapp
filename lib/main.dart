@@ -1,10 +1,9 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'firebase_options.dart';
-import 'services/pilot_seed_service.dart';
 import 'screens/match_vibe_screen.dart';
 import 'screens/pocket_guide_screen.dart';
 import 'screens/add_gem_screen.dart';
@@ -38,15 +37,6 @@ class NeighborhoodGuideApp extends StatelessWidget {
     return MaterialApp(
       title: 'Neighborhood Guide',
       debugShowCheckedModeBanner: false,
-      locale: const Locale('en', 'US'),
-      localizationsDelegates: const [
-        DefaultMaterialLocalizations.delegate,
-        DefaultWidgetsLocalizations.delegate,
-      ],
-      supportedLocales: const [
-        Locale('en', 'US'),
-        Locale('en', 'IN'),
-      ],
       theme: ThemeData(
         colorSchemeSeed: Colors.teal,
         useMaterial3: true,

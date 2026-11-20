@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 class PhotoHelper {
@@ -23,7 +23,9 @@ class PhotoHelper {
     final Uint8List bytes = await file.readAsBytes();
 
     if (bytes.lengthInBytes > 250 * 1024) {
-      throw Exception('Photo is too large even after compression. Try another image.');
+      throw Exception(
+        'Photo is too large even after compression. Try another image.',
+      );
     }
 
     final encoded = base64Encode(bytes);

@@ -13,9 +13,21 @@ class AddGemScreen extends StatefulWidget {
 
 class _AddGemScreenState extends State<AddGemScreen> {
   final _formKey = GlobalKey<FormState>();
+  final _spotNameController = TextEditingController();
+  final _openHoursController = TextEditingController();
   final _mapsLinkController = TextEditingController();
   final _paragraphController = TextEditingController();
 
+  final List<String> _availableVibes = const [
+    'Street Food',
+    'Local Coffee',
+    'Local Crafts',
+    'Heritage',
+    'Quiet Walk',
+    'Slow Pace',
+  ];
+
+  final Set<String> _selectedVibes = {};
   final List<String> _encodedPhotos = [];
   bool _isSubmitting = false;
   SpotCard? _submittedPreview;
@@ -32,13 +44,16 @@ class _AddGemScreenState extends State<AddGemScreen> {
   Future<void> _addPhoto(ImageSource source) async {
     if (_encodedPhotos.length >= 2) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Maximum 2 street photos allowed per spot.')),
+        const SnackBar(
+          content: Text('Maximum 2 street photos allowed per spot.'),
+        ),
       );
       return;
     }
 
     try {
-      final base64Photo = await PhotoHelper.pickAndCompressPhoto(source: source);
+      final base64Photo =
+      await PhotoHelper.pickAndCompressPhoto(source: source);
       if (base64Photo != null && mounted) {
         setState(() {
           _encodedPhotos.add(base64Photo);
@@ -56,36 +71,48 @@ class _AddGemScreenState extends State<AddGemScreen> {
   Future<void> _submitSpot() async {
     if (!_formKey.currentState!.validate()) return;
 
+    if (_selectedVibes.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please select at least 1 vibe for this place.'),
+        ),
+      );
+      return;
+    }
+
     setState(() => _isSubmitting = true);
 
-    final newSpot = SpotCard(
+    final draftSpot = SpotCard(
       id: DateTime.now().millisecondsSinceEpoch.toString(),
       mapsLink: _mapsLinkController.text.trim(),
       infoParagraph: _paragraphController.text.trim(),
       photoUrls: List<String>.from(_encodedPhotos),
-      spotName: 'New Local Gem (Preview)',
-      openHours: 'Verifying hours...',
-      practicalTips: 'Submitted by local resident',
+      spotName: _spotNameController.text.trim(),
+      openHours: _openHoursController.text.trim(),
+      practicalTips: 'Verifying practical tips...',
       greetingCard: 'Vanakkam! / Namaste!',
-      vibeTags: const ['Local Pick'],
+      vibeTags: _selectedVibes.toList(),
     );
 
     try {
-      await SpotService().submitNewSpot(newSpot);
+      final verifiedSpot = await SpotService().submitNewSpot(draftSpot);
       if (!mounted) return;
 
+      _spotNameController.clear();
+      _openHoursController.clear();
       _mapsLinkController.clear();
       _paragraphController.clear();
       setState(() {
+        _selectedVibes.clear();
         _encodedPhotos.clear();
         _isSubmitting = false;
-        _submittedPreview = newSpot;
+        _submittedPreview = verifiedSpot;
       });
     } catch (e) {
       if (mounted) {
         setState(() => _isSubmitting = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Submission failed: $e')),
+          SnackBar(content: Text('Verification & submission failed: $e')),
         );
       }
     }
@@ -96,12 +123,14 @@ class _AddGemScreenState extends State<AddGemScreen> {
       _submittedPreview = null;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Local gem saved! Check Pocket Guide.')),
+      const SnackBar(content: Text('Verified local gem saved!')),
     );
   }
 
   @override
   void dispose() {
+    _spotNameController.dispose();
+    _openHoursController.dispose();
     _mapsLinkController.dispose();
     _paragraphController.dispose();
     super.dispose();
@@ -115,11 +144,17 @@ class _AddGemScreenState extends State<AddGemScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.verified, color: Colors.teal.shade700, size: 24),
+              Icon(
+                spot.isTouristTrap ? Icons.warning_amber_rounded : Icons.verified,
+                color: spot.isTouristTrap
+                    ? Colors.orange.shade800
+                    : Colors.teal.shade700,
+                size: 24,
+              ),
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Spot Card Preview',
+                  'AI-Verified Spot Card',
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                 ),
               ),
@@ -147,15 +182,21 @@ class _AddGemScreenState extends State<AddGemScreen> {
                           vertical: 4,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.teal.shade50,
+                          color: spot.isTouristTrap
+                              ? Colors.orange.shade50
+                              : Colors.teal.shade50,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          'Queued for AI Maps & Hours Grounding',
+                          spot.isTouristTrap
+                              ? 'Flagged as Tourist Trap (Hidden from Feed)'
+                              : 'All Details Verified by Gemini',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: Colors.teal.shade900,
+                            color: spot.isTouristTrap
+                                ? Colors.orange.shade900
+                                : Colors.teal.shade900,
                           ),
                         ),
                       ),
@@ -168,10 +209,97 @@ class _AddGemScreenState extends State<AddGemScreen> {
                         ),
                       ),
                       const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.access_time,
+                            size: 15,
+                            color: Colors.grey,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              spot.openHours,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Colors.grey.shade700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
                       Text(
                         spot.infoParagraph,
                         style: const TextStyle(fontSize: 14),
                       ),
+                      if (spot.practicalTips.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Tip: ${spot.practicalTips}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Colors.teal.shade800,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                      if (spot.greetingCard.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.translate,
+                                size: 18,
+                                color: Colors.teal.shade800,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  spot.greetingCard,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.teal.shade900,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (spot.vibeTags.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: spot.vibeTags
+                              .map(
+                                (tag) => Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade200,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                tag,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          )
+                              .toList(),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       Row(
                         children: [
@@ -189,14 +317,6 @@ class _AddGemScreenState extends State<AddGemScreen> {
                             ),
                           ),
                         ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Photos attached: ${spot.photoUrls.length}/2',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade700,
-                        ),
                       ),
                     ],
                   ),
@@ -229,11 +349,46 @@ class _AddGemScreenState extends State<AddGemScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'Location & Story',
-                style:
-                TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                'Place Details',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               const SizedBox(height: 8),
+              TextFormField(
+                controller: _spotNameController,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Name of the Place',
+                  hintText: 'e.g., Corner Filter Coffee & Bajji Stall',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.storefront_outlined),
+                ),
+                validator: (value) {
+                  if (value == null || value.trim().length < 3) {
+                    return 'Please enter the name of the place';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _openHoursController,
+                decoration: const InputDecoration(
+                  labelText: 'Working Hours',
+                  hintText: 'e.g., 4:30 PM - 8:30 PM (Closed Sundays)',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.access_time),
+                ),
+                validator: (value) {
+                  if (value == null || value.trim().length < 4) {
+                    return 'Please enter working hours';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
               TextFormField(
                 controller: _mapsLinkController,
                 keyboardType: TextInputType.url,
@@ -272,7 +427,47 @@ class _AddGemScreenState extends State<AddGemScreen> {
                   return null;
                 },
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
+              const Text(
+                'Kind of Vibe (Select up to 3)',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: _availableVibes.map((vibe) {
+                  final isSelected = _selectedVibes.contains(vibe);
+                  return FilterChip(
+                    label: Text(vibe),
+                    selected: isSelected,
+                    onSelected: (selected) {
+                      setState(() {
+                        if (selected) {
+                          if (_selectedVibes.length < 3) {
+                            _selectedVibes.add(vibe);
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'You can pick up to 3 vibes.',
+                                ),
+                                duration: Duration(seconds: 1),
+                              ),
+                            );
+                          }
+                        } else {
+                          _selectedVibes.remove(vibe);
+                        }
+                      });
+                    },
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 18),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -357,9 +552,11 @@ class _AddGemScreenState extends State<AddGemScreen> {
                     color: Colors.white,
                   ),
                 )
-                    : const Icon(Icons.check_circle_outline),
+                    : const Icon(Icons.verified_outlined),
                 label: Text(
-                  _isSubmitting ? 'Saving...' : 'Submit Local Gem',
+                  _isSubmitting
+                      ? 'Verifying All Details & Saving...'
+                      : 'Verify & Submit Local Gem',
                 ),
               ),
             ],
