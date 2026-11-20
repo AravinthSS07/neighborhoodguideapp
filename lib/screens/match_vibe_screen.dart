@@ -4,7 +4,9 @@ import '../models/spot_card.dart';
 import '../services/spot_service.dart';
 
 class MatchVibeScreen extends StatefulWidget {
-  const MatchVibeScreen({super.key});
+  final ValueChanged<List<SpotCard>>? onStartWalk;
+
+  const MatchVibeScreen({super.key, this.onStartWalk});
 
   @override
   State<MatchVibeScreen> createState() => _MatchVibeScreenState();
@@ -173,9 +175,22 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
           if (_isLoading)
             const Center(child: CircularProgressIndicator())
           else if (_hasGenerated) ...[
-            const Text(
-              'Recommended Uncrowded Route',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Recommended Uncrowded Route',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                if (_matchedRoute.isNotEmpty && widget.onStartWalk != null)
+                  FilledButton.tonalIcon(
+                    onPressed: () => widget.onStartWalk!(_matchedRoute),
+                    icon: const Icon(Icons.directions_walk, size: 18),
+                    label: const Text('Start Walk'),
+                  ),
+              ],
             ),
             const SizedBox(height: 10),
             if (_matchedRoute.isEmpty)

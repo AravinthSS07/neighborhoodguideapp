@@ -4,6 +4,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'firebase_options.dart';
+import 'models/spot_card.dart';
+import 'services/offline_service.dart';
+import 'services/pilot_seed_service.dart';
+import 'screens/discover_screen.dart';
 import 'screens/match_vibe_screen.dart';
 import 'screens/pocket_guide_screen.dart';
 import 'screens/add_gem_screen.dart';
@@ -11,6 +15,7 @@ import 'screens/add_gem_screen.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Hive.initFlutter();
+  await Hive.openBox(OfflineService.boxName);
 
   try {
     await Firebase.initializeApp(
@@ -22,8 +27,9 @@ void main() async {
     );
 
     await FirebaseAuth.instance.signInAnonymously();
+    await PilotSeedService.seedPilotSpots();
   } catch (e) {
-    debugPrint('Firebase init error: $e');
+    debugPrint('Offline or Firebase init skipped: $e');
   }
 
   runApp(const NeighborhoodGuideApp());
@@ -54,24 +60,34 @@ class MainNavigationShell extends StatefulWidget {
 }
 
 class _MainNavigationShellState extends State<MainNavigationShell> {
-  int _selectedIndex = 1;
+  int _selectedIndex = 0; // Opens on Explore (DiscoverScreen)
+  List<SpotCard>? _customRoute;
 
-  final List<Widget> _screens = const [
-    MatchVibeScreen(),
-    PocketGuideScreen(),
-    AddGemScreen(),
-  ];
+  void _openPocketGuideWithRoute(List<SpotCard> route) {
+    setState(() {
+      _customRoute = route;
+      _selectedIndex = 2; // Switch to Pocket Guide tab
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    final screens = [
+      DiscoverScreen(onOpenWalkWithSpots: _openPocketGuideWithRoute),
+      MatchVibeScreen(onStartWalk: _openPocketGuideWithRoute),
+      PocketGuideScreen(initialRoute: _customRoute),
+      const AddGemScreen(),
+    ];
+
     return Scaffold(
-      body: _screens[_selectedIndex],
+      body: screens[_selectedIndex],
       bottomNavigationBar: NavigationBar(
         selectedIndex: _selectedIndex,
         onDestinationSelected: (index) {
           setState(() => _selectedIndex = index);
         },
         destinations: const [
+          NavigationDestination(icon: Icon(Icons.near_me), label: 'Explore'),
           NavigationDestination(icon: Icon(Icons.explore), label: 'Match Vibe'),
           NavigationDestination(icon: Icon(Icons.map), label: 'Pocket Guide'),
           NavigationDestination(

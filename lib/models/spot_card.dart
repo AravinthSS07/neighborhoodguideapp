@@ -1,5 +1,6 @@
 class SpotCard {
   final String id;
+  final String state;
   final String mapsLink;
   final String infoParagraph;
   final List<String> photoUrls;
@@ -15,6 +16,7 @@ class SpotCard {
 
   const SpotCard({
     required this.id,
+    this.state = 'Tamil Nadu',
     required this.mapsLink,
     required this.infoParagraph,
     this.photoUrls = const [],
@@ -32,6 +34,7 @@ class SpotCard {
   factory SpotCard.fromMap(String id, Map<String, dynamic> data) {
     return SpotCard(
       id: id,
+      state: (data['state'] ?? 'Tamil Nadu').toString(),
       mapsLink: (data['mapsLink'] ?? '').toString(),
       infoParagraph: (data['infoParagraph'] ?? '').toString(),
       photoUrls: List<String>.from(data['photoUrls'] ?? const []),
@@ -49,6 +52,7 @@ class SpotCard {
 
   Map<String, dynamic> toSubmissionMap() {
     return {
+      'state': state,
       'mapsLink': mapsLink,
       'infoParagraph': infoParagraph,
       'photoUrls': photoUrls,
@@ -66,6 +70,7 @@ class SpotCard {
 
   Map<String, dynamic> toMap() {
     return {
+      'state': state,
       'mapsLink': mapsLink,
       'infoParagraph': infoParagraph,
       'photoUrls': photoUrls,

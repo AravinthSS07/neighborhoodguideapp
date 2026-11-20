@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/spot_card.dart';
+import '../services/location_service.dart';
 import '../services/photo_helper.dart';
 import '../services/spot_service.dart';
 
@@ -17,6 +18,8 @@ class _AddGemScreenState extends State<AddGemScreen> {
   final _openHoursController = TextEditingController();
   final _mapsLinkController = TextEditingController();
   final _paragraphController = TextEditingController();
+
+  String _selectedState = 'Dadra and Nagar Haveli and Daman and Diu';
 
   final List<String> _availableVibes = const [
     'Street Food',
@@ -84,13 +87,14 @@ class _AddGemScreenState extends State<AddGemScreen> {
 
     final draftSpot = SpotCard(
       id: DateTime.now().millisecondsSinceEpoch.toString(),
+      state: _selectedState,
       mapsLink: _mapsLinkController.text.trim(),
       infoParagraph: _paragraphController.text.trim(),
       photoUrls: List<String>.from(_encodedPhotos),
       spotName: _spotNameController.text.trim(),
       openHours: _openHoursController.text.trim(),
       practicalTips: 'Verifying practical tips...',
-      greetingCard: 'Vanakkam! / Namaste!',
+      greetingCard: 'Namaste!',
       vibeTags: _selectedVibes.toList(),
     );
 
@@ -137,6 +141,8 @@ class _AddGemScreenState extends State<AddGemScreen> {
   }
 
   Widget _buildPreviewCard(SpotCard spot) {
+    final localLang = LocationService.primaryLanguageForState(spot.state);
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -145,7 +151,9 @@ class _AddGemScreenState extends State<AddGemScreen> {
           Row(
             children: [
               Icon(
-                spot.isTouristTrap ? Icons.warning_amber_rounded : Icons.verified,
+                spot.isTouristTrap
+                    ? Icons.warning_amber_rounded
+                    : Icons.verified,
                 color: spot.isTouristTrap
                     ? Colors.orange.shade800
                     : Colors.teal.shade700,
@@ -176,29 +184,52 @@ class _AddGemScreenState extends State<AddGemScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: spot.isTouristTrap
-                              ? Colors.orange.shade50
-                              : Colors.teal.shade50,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          spot.isTouristTrap
-                              ? 'Flagged as Tourist Trap (Hidden from Feed)'
-                              : 'All Details Verified by Gemini',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: spot.isTouristTrap
-                                ? Colors.orange.shade900
-                                : Colors.teal.shade900,
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: spot.isTouristTrap
+                                  ? Colors.orange.shade50
+                                  : Colors.teal.shade50,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              spot.isTouristTrap
+                                  ? 'Flagged as Tourist Trap'
+                                  : 'Verified in ${spot.state}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: spot.isTouristTrap
+                                    ? Colors.orange.shade900
+                                    : Colors.teal.shade900,
+                              ),
+                            ),
                           ),
-                        ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.grey.shade200,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'Language: $localLang',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 10),
                       Text(
@@ -300,24 +331,6 @@ class _AddGemScreenState extends State<AddGemScreen> {
                               .toList(),
                         ),
                       ],
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          const Icon(Icons.link, size: 16, color: Colors.grey),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              spot.mapsLink,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey.shade700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
                     ],
                   ),
                 ),
@@ -337,6 +350,9 @@ class _AddGemScreenState extends State<AddGemScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final mappedLanguage =
+    LocationService.primaryLanguageForState(_selectedState);
+
     return Scaffold(
       appBar: AppBar(title: const Text('Add a Local Gem')),
       body: _submittedPreview != null
@@ -348,6 +364,47 @@ class _AddGemScreenState extends State<AddGemScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              const Text(
+                'Region & Local Language',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: _selectedState,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Select State / Union Territory',
+                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.map_outlined),
+                ),
+                items: LocationService.indianStatesAndUTs.map((state) {
+                  return DropdownMenuItem<String>(
+                    value: state,
+                    child: Text(
+                      state,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  );
+                }).toList(),
+                onChanged: (value) {
+                  if (value != null) {
+                    setState(() => _selectedState = value);
+                  }
+                },
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Local phrases & greetings will automatically use: $mappedLanguage',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Colors.teal.shade800,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 16),
               const Text(
                 'Place Details',
                 style: TextStyle(
@@ -555,7 +612,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
                     : const Icon(Icons.verified_outlined),
                 label: Text(
                   _isSubmitting
-                      ? 'Verifying All Details & Saving...'
+                      ? 'Verifying & Saving...'
                       : 'Verify & Submit Local Gem',
                 ),
               ),

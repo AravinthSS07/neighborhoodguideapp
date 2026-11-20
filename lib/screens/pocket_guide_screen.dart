@@ -1,25 +1,70 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
+import '../services/crowd_service.dart';
+import '../services/gemini_service.dart';
+import '../services/offline_service.dart';
 import '../services/photo_helper.dart';
 import '../services/spot_service.dart';
 
 class PocketGuideScreen extends StatefulWidget {
-  const PocketGuideScreen({super.key});
+  final List<SpotCard>? initialRoute;
+
+  const PocketGuideScreen({super.key, this.initialRoute});
 
   @override
   State<PocketGuideScreen> createState() => _PocketGuideScreenState();
 }
 
 class _PocketGuideScreenState extends State<PocketGuideScreen> {
-  late Future<List<SpotCard>> _spotsFuture;
   final FlutterTts _tts = FlutterTts();
+  final CrowdService _crowdService = CrowdService();
+  final GeminiService _geminiService = GeminiService();
+  final OfflineService _offlineService = OfflineService();
+
+  List<SpotCard> _allVerifiedSpots = [];
+  List<SpotCard> _displayedSpots = [];
+  final Set<String> _swappedOutIds = {};
+  final Set<String> _checkingInIds = {};
+
+  bool _isLoading = true;
+  bool _isResetting = false;
+  bool _isOfflineMode = false;
+  String? _errorMessage;
+  int _phraseSessionCounter = 0;
 
   @override
   void initState() {
     super.initState();
-    _spotsFuture = SpotService().getVerifiedSpots();
+    _initTts();
+    _loadSpots();
+  }
+
+  Future<void> _initTts() async {
+    await _tts.setLanguage('en-IN');
+    await _tts.setSpeechRate(0.45);
+    await _tts.setPitch(1.0);
+    await _tts.setVolume(1.0);
+  }
+
+  @override
+  void didUpdateWidget(covariant PocketGuideScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialRoute != null &&
+        widget.initialRoute != oldWidget.initialRoute) {
+      final updated = List<SpotCard>.from(widget.initialRoute!);
+      setState(() {
+        _swappedOutIds.clear();
+        _displayedSpots = updated;
+      });
+      _offlineService.saveWalkOffline(
+        activeRoute: updated,
+        backupPool: _allVerifiedSpots,
+      );
+    }
   }
 
   @override
@@ -28,10 +73,72 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     super.dispose();
   }
 
-  void _refreshSpots() {
+  Future<void> _loadSpots() async {
     setState(() {
-      _spotsFuture = SpotService().getVerifiedSpots();
+      _isLoading = true;
+      _errorMessage = null;
     });
+
+    try {
+      final spots = await SpotService()
+          .getVerifiedSpots()
+          .timeout(const Duration(seconds: 6));
+      if (!mounted) return;
+
+      final activeRoute = (widget.initialRoute != null &&
+          widget.initialRoute!.isNotEmpty)
+          ? List<SpotCard>.from(widget.initialRoute!)
+          : spots
+          .where((s) => !s.isTouristTrap && s.currentVisitors < s.hourlyLimit)
+          .take(3)
+          .toList();
+
+      await _offlineService.saveWalkOffline(
+        activeRoute: activeRoute,
+        backupPool: spots,
+      );
+
+      setState(() {
+        _allVerifiedSpots = spots;
+        _swappedOutIds.clear();
+        _displayedSpots = activeRoute;
+        _isOfflineMode = false;
+        _isLoading = false;
+      });
+    } catch (e) {
+      final cached = _offlineService.loadOfflineWalk();
+      if (!mounted) return;
+
+      if (cached != null && cached.activeRoute.isNotEmpty) {
+        setState(() {
+          _allVerifiedSpots = cached.backupPool;
+          _displayedSpots = cached.activeRoute;
+          _swappedOutIds.clear();
+          _isOfflineMode = true;
+          _isLoading = false;
+        });
+      } else {
+        setState(() {
+          _errorMessage =
+          'Offline and no walk cached yet. Connect once to save your route.';
+          _isOfflineMode = true;
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _saveCurrentWalkManually() async {
+    await _offlineService.saveWalkOffline(
+      activeRoute: _displayedSpots,
+      backupPool: _allVerifiedSpots,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Walk, photos & greeting cards saved for Airplane Mode!'),
+      ),
+    );
   }
 
   String _safeText(String input, {int maxLength = 300}) {
@@ -54,100 +161,985 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
 
   Future<void> _playAudioCue(SpotCard spot) async {
     await _tts.stop();
+    await _tts.setSpeechRate(0.45);
     final cueText =
-        '${_safeText(spot.spotName, maxLength: 80)}. ${_safeText(spot.infoParagraph, maxLength: 250)} ${_safeText(spot.practicalTips, maxLength: 150)}';
+        '${_safeText(spot.spotName, maxLength: 80)}. ${_safeText(spot.infoParagraph, maxLength: 250)}. ${_safeText(spot.practicalTips, maxLength: 150)}';
     await _tts.speak(cueText);
+  }
+
+  Future<void> _speakText(String text) async {
+    await _tts.stop();
+    await _tts.setSpeechRate(0.42);
+    await _tts.speak(text);
+  }
+
+  void _openOfflineSignScanner() {
+    String? extractedText;
+    String? scanError;
+    bool isScanning = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            Future<void> runScan(ImageSource source) async {
+              setModalState(() {
+                isScanning = true;
+                scanError = null;
+              });
+
+              try {
+                final text = await _offlineService.scanSignOrMenuOffline(
+                  source: source,
+                );
+                if (!context.mounted) return;
+                setModalState(() {
+                  isScanning = false;
+                  extractedText = text;
+                });
+              } catch (e) {
+                if (!context.mounted) return;
+                setModalState(() {
+                  isScanning = false;
+                  scanError = 'Scan failed: $e';
+                });
+              }
+            }
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Offline Sign & Menu Reader',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            'On-Device Edge OCR',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.teal.shade900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Snap or pick a photo of a menu, price board, or street sign to read it offline.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.grey.shade700,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: isScanning
+                                ? null
+                                : () => runScan(ImageSource.camera),
+                            icon: const Icon(Icons.camera_alt, size: 18),
+                            label: const Text('Take Photo'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: isScanning
+                                ? null
+                                : () => runScan(ImageSource.gallery),
+                            icon: const Icon(Icons.photo_library, size: 18),
+                            label: const Text('From Gallery'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    if (isScanning)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 20),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (scanError != null)
+                      Text(
+                        scanError!,
+                        style: TextStyle(color: Colors.orange.shade900),
+                      )
+                    else if (extractedText != null)
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.teal.shade200),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Extracted Text:',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              SelectableText(
+                                extractedText!.isEmpty
+                                    ? 'No readable text detected in this image.'
+                                    : extractedText!,
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                              if (extractedText!.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  onPressed: () => _speakText(extractedText!),
+                                  icon: const Icon(Icons.volume_up, size: 18),
+                                  label: const Text('Read Aloud'),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _openStreetPhraseSheet(SpotCard spot) {
+    final currentSession = ++_phraseSessionCounter;
+    final requestController = TextEditingController();
+
+    const fallbackPrompts = [
+      'Where is the main entrance?',
+      'May I take a photo here?',
+      'How much does this cost?',
+      'Not too spicy, please',
+    ];
+
+    List<StreetPhraseResult> contextualPhrases = [];
+    StreetPhraseResult? activePhrase;
+    String detectedLanguage = 'Detecting local language...';
+    String? translationError;
+    bool isLoadingPresets = true;
+    bool isTranslating = false;
+    bool startedFetch = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          key: ValueKey('phrase_sheet_${spot.id}_$currentSession'),
+          builder: (context, setModalState) {
+            Future<void> loadFreshSpotPhrases() async {
+              setModalState(() {
+                isLoadingPresets = true;
+                translationError = null;
+                contextualPhrases = [];
+                activePhrase = null;
+                detectedLanguage = 'Detecting local language...';
+              });
+
+              try {
+                final phrases = await _geminiService
+                    .generateContextualQuickPhrases(spot)
+                    .timeout(const Duration(seconds: 8));
+                if (!context.mounted ||
+                    currentSession != _phraseSessionCounter) {
+                  return;
+                }
+
+                await _offlineService.cacheSpotPhrases(spot.id, phrases);
+
+                setModalState(() {
+                  isLoadingPresets = false;
+                  contextualPhrases = phrases;
+                  if (phrases.isNotEmpty) {
+                    detectedLanguage = phrases.first.detectedLanguage;
+                    activePhrase = phrases.first;
+                  } else {
+                    detectedLanguage = 'Location Translator';
+                  }
+                });
+              } catch (e) {
+                if (!context.mounted ||
+                    currentSession != _phraseSessionCounter) {
+                  return;
+                }
+                final cachedPhrases =
+                _offlineService.loadCachedSpotPhrases(spot.id);
+                setModalState(() {
+                  isLoadingPresets = false;
+                  if (cachedPhrases.isNotEmpty) {
+                    contextualPhrases = cachedPhrases;
+                    activePhrase = cachedPhrases.first;
+                    detectedLanguage =
+                    '${cachedPhrases.first.detectedLanguage} (Offline)';
+                  } else {
+                    detectedLanguage = 'Offline Mode';
+                    translationError =
+                    'Offline: Show the spot greeting card on the main screen, or reconnect for live translation.';
+                  }
+                });
+              }
+            }
+
+            if (!startedFetch) {
+              startedFetch = true;
+              loadFreshSpotPhrases();
+            }
+
+            Future<void> translateCustom(String query) async {
+              final cleaned = query.trim();
+              if (cleaned.isEmpty) return;
+              setModalState(() {
+                isTranslating = true;
+                translationError = null;
+              });
+
+              try {
+                final result = await _geminiService
+                    .generateStreetPhrase(
+                  spot: spot,
+                  travelerRequest: cleaned,
+                )
+                    .timeout(const Duration(seconds: 8));
+
+                if (!context.mounted ||
+                    currentSession != _phraseSessionCounter) {
+                  return;
+                }
+                setModalState(() {
+                  activePhrase = result;
+                  detectedLanguage = result.detectedLanguage;
+                  isTranslating = false;
+                });
+              } catch (e) {
+                if (!context.mounted ||
+                    currentSession != _phraseSessionCounter) {
+                  return;
+                }
+                setModalState(() {
+                  isTranslating = false;
+                  translationError =
+                  'Live custom translation requires internet. Use cached phrases above in Airplane Mode.';
+                });
+              }
+            }
+
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 16,
+                right: 16,
+                top: 4,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            spot.spotName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Colors.teal.shade200),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.location_pin,
+                                size: 13,
+                                color: Colors.teal.shade800,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                detectedLanguage,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.teal.shade900,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.refresh, size: 18),
+                          tooltip: 'Reload Spot Phrases',
+                          onPressed:
+                          isLoadingPresets ? null : loadFreshSpotPhrases,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Suggested Phrases for This Spot',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    if (isLoadingPresets)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Loading phrases for this location...',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (contextualPhrases.isNotEmpty)
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: contextualPhrases.map((phrase) {
+                          final isSelected = activePhrase == phrase;
+                          return ChoiceChip(
+                            label: Text(
+                              phrase.englishMeaning,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            selected: isSelected,
+                            onSelected: (_) {
+                              setModalState(() {
+                                activePhrase = phrase;
+                                translationError = null;
+                              });
+                            },
+                          );
+                        }).toList(),
+                      )
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: fallbackPrompts.map((promptText) {
+                          return ActionChip(
+                            label: Text(
+                              promptText,
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            onPressed: isTranslating
+                                ? null
+                                : () {
+                              requestController.text = promptText;
+                              translateCustom(promptText);
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Quick Custom Translation',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: requestController,
+                            decoration: const InputDecoration(
+                              hintText: 'Type anything to translate locally...',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            onSubmitted: translateCustom,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: isTranslating
+                              ? null
+                              : () => translateCustom(requestController.text),
+                          child: const Text('Translate'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    if (translationError != null)
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Colors.orange.shade50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.orange.shade200),
+                        ),
+                        child: Text(
+                          translationError!,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.orange.shade900,
+                          ),
+                        ),
+                      )
+                    else if (isTranslating)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 18),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (activePhrase != null)
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.teal.shade200),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (activePhrase!.localScript.isNotEmpty) ...[
+                                Text(
+                                  activePhrase!.localScript,
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.teal.shade900,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                              ],
+                              Text(
+                                'Say: "${activePhrase!.phoneticPronunciation}"',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Meaning: ${activePhrase!.englishMeaning}',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Colors.grey.shade800,
+                                ),
+                              ),
+                              if (activePhrase!.etiquetteNote.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Tip: ${activePhrase!.etiquetteNote}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.teal.shade800,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 10),
+                              OutlinedButton.icon(
+                                onPressed: () => _speakText(
+                                  activePhrase!.phoneticPronunciation,
+                                ),
+                                icon: const Icon(Icons.volume_up, size: 18),
+                                label: const Text('Speak Aloud'),
+                              ),
+                            ],
+                          ),
+                        ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _handleCheckIn(SpotCard spot) async {
+    if (_checkingInIds.contains(spot.id)) return;
+
+    setState(() => _checkingInIds.add(spot.id));
+
+    final result = await _crowdService.checkInToSpot(spot.id);
+    if (!mounted) return;
+
+    setState(() {
+      _checkingInIds.remove(spot.id);
+      if (result.success) {
+        SpotCard updateCard(SpotCard s) {
+          if (s.id != spot.id) return s;
+          return SpotCard(
+            id: s.id,
+            mapsLink: s.mapsLink,
+            infoParagraph: s.infoParagraph,
+            photoUrls: s.photoUrls,
+            spotName: s.spotName,
+            openHours: s.openHours,
+            practicalTips: s.practicalTips,
+            greetingCard: s.greetingCard,
+            isTouristTrap: s.isTouristTrap,
+            hourlyLimit: s.hourlyLimit,
+            currentVisitors: result.updatedVisitors,
+            vibeTags: s.vibeTags,
+            isVerified: s.isVerified,
+          );
+        }
+
+        _displayedSpots = _displayedSpots.map(updateCard).toList();
+        _allVerifiedSpots = _allVerifiedSpots.map(updateCard).toList();
+      }
+    });
+
+    if (result.success) {
+      await _offlineService.saveWalkOffline(
+        activeRoute: _displayedSpots,
+        backupPool: _allVerifiedSpots,
+      );
+    }
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        backgroundColor:
+        result.success ? Colors.teal.shade800 : Colors.orange.shade900,
+      ),
+    );
+  }
+
+  void _triggerPlanBSwap(int index) {
+    final currentSpot = _displayedSpots[index];
+    final activeIds = _displayedSpots.map((s) => s.id).toSet();
+
+    var candidates = _allVerifiedSpots.where((s) {
+      final hasCapacity = s.currentVisitors < s.hourlyLimit;
+      return !s.isTouristTrap &&
+          hasCapacity &&
+          !activeIds.contains(s.id) &&
+          !_swappedOutIds.contains(s.id);
+    }).toList();
+
+    if (candidates.isEmpty) {
+      candidates = _allVerifiedSpots.where((s) {
+        final hasCapacity = s.currentVisitors < s.hourlyLimit;
+        return !s.isTouristTrap &&
+            hasCapacity &&
+            !activeIds.contains(s.id);
+      }).toList();
+    }
+
+    if (candidates.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No backup spots left! Add a new gem or reset crowd counts.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    candidates.sort((a, b) {
+      final overlapA =
+          a.vibeTags.where((t) => currentSpot.vibeTags.contains(t)).length;
+      final overlapB =
+          b.vibeTags.where((t) => currentSpot.vibeTags.contains(t)).length;
+      if (overlapB != overlapA) return overlapB.compareTo(overlapA);
+
+      final ratioA = a.hourlyLimit > 0 ? a.currentVisitors / a.hourlyLimit : 1.0;
+      final ratioB = b.hourlyLimit > 0 ? b.currentVisitors / b.hourlyLimit : 1.0;
+      return ratioA.compareTo(ratioB);
+    });
+
+    final replacement = candidates.first;
+
+    setState(() {
+      _swappedOutIds.add(currentSpot.id);
+      _displayedSpots[index] = replacement;
+    });
+
+    _offlineService.saveWalkOffline(
+      activeRoute: _displayedSpots,
+      backupPool: _allVerifiedSpots,
+    );
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Plan B: Swapped to ${replacement.spotName}'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            if (!mounted) return;
+            setState(() {
+              _swappedOutIds.remove(currentSpot.id);
+              _displayedSpots[index] = currentSpot;
+            });
+            _offlineService.saveWalkOffline(
+              activeRoute: _displayedSpots,
+              backupPool: _allVerifiedSpots,
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleResetCrowds() async {
+    if (_isResetting) return;
+    setState(() => _isResetting = true);
+
+    try {
+      await _crowdService.resetAllCrowdCounts();
+      await _loadSpots();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Demo Reset: All hourly crowd counts restored.'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isResetting = false);
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final backupCount = _allVerifiedSpots
+        .where(
+          (s) =>
+      !s.isTouristTrap &&
+          s.currentVisitors < s.hourlyLimit &&
+          !_displayedSpots.any((active) => active.id == s.id),
+    )
+        .length;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Street Pocket Guide'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.document_scanner_outlined),
+            onPressed: _openOfflineSignScanner,
+            tooltip: 'Scan Sign / Menu (Offline)',
+          ),
+          IconButton(
+            icon: const Icon(Icons.offline_pin_outlined),
+            onPressed: _displayedSpots.isEmpty ? null : _saveCurrentWalkManually,
+            tooltip: 'Save Walk Offline',
+          ),
+          IconButton(
+            icon: _isResetting
+                ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+                : const Icon(Icons.restart_alt),
+            onPressed: _isResetting ? null : _handleResetCrowds,
+            tooltip: 'Reset Crowd Counts (Demo)',
+          ),
+          IconButton(
             icon: const Icon(Icons.refresh),
-            onPressed: _refreshSpots,
+            onPressed: _loadSpots,
             tooltip: 'Refresh Spots',
           ),
         ],
       ),
-      body: FutureBuilder<List<SpotCard>>(
-        future: _spotsFuture,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (snapshot.hasError) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text('Error loading spots: ${snapshot.error}'),
-              ),
-            );
-          }
-
-          final spots = snapshot.data ?? [];
-          if (spots.isEmpty) {
-            return const Center(
-              child: Text('No spots available yet. Add one in Add Gem!'),
-            );
-          }
-
-          return ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: spots.length,
-            itemBuilder: (context, index) {
-              final spot = spots[index];
-              return Card(
-                clipBehavior: Clip.antiAlias,
-                margin: const EdgeInsets.only(bottom: 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (spot.photoUrls.isNotEmpty)
-                      PhotoHelper.buildPhotoWidget(
-                        spot.photoUrls.first,
-                        height: 170,
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _errorMessage != null
+          ? Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(_errorMessage!),
+        ),
+      )
+          : _displayedSpots.isEmpty
+          ? const Center(
+        child: Text(
+          'No spots available yet. Add one in Add Gem!',
+        ),
+      )
+          : ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: _displayedSpots.length + 1,
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_isOfflineMode)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Colors.amber.shade300,
                       ),
-                    Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.airplanemode_active,
+                          size: 16,
+                          color: Colors.amber.shade900,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Offline Mode • Loaded saved walk & photos from device vault',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.amber.shade900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Row(
+                    mainAxisAlignment:
+                    MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Active Walk (${_displayedSpots.length} Stops)',
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        '$backupCount Plan B backups ready',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.teal.shade800,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          }
+
+          final spotIndex = index - 1;
+          final spot = _displayedSpots[spotIndex];
+          final isFull =
+              spot.currentVisitors >= spot.hourlyLimit;
+          final isCheckingIn = _checkingInIds.contains(spot.id);
+
+          return Card(
+            clipBehavior: Clip.antiAlias,
+            margin: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (spot.photoUrls.isNotEmpty)
+                  PhotoHelper.buildPhotoWidget(
+                    spot.photoUrls.first,
+                    height: 170,
+                  ),
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment:
+                        CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  _safeText(spot.spotName, maxLength: 80),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.bold,
-                                  ),
+                          Expanded(
+                            child: Text(
+                              'Stop ${spotIndex + 1}: ${_safeText(spot.spotName, maxLength: 80)}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isFull
+                                  ? Colors.orange.shade50
+                                  : Colors.teal.shade50,
+                              borderRadius:
+                              BorderRadius.circular(12),
+                              border: Border.all(
+                                color: isFull
+                                    ? Colors.orange.shade300
+                                    : Colors.teal.shade200,
+                              ),
+                            ),
+                            child: Text(
+                              isFull
+                                  ? 'Full (${spot.currentVisitors}/${spot.hourlyLimit})'
+                                  : '${spot.currentVisitors}/${spot.hourlyLimit}',
+                              maxLines: 1,
+                              softWrap: false,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: isFull
+                                    ? Colors.orange.shade900
+                                    : Colors.teal.shade900,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (spot.openHours.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.access_time,
+                              size: 15,
+                              color: Colors.grey,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                _safeText(
+                                  spot.openHours,
+                                  maxLength: 60,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: Colors.grey.shade700,
                                 ),
                               ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Text(
+                        _safeText(
+                          spot.infoParagraph,
+                          maxLength: 350,
+                        ),
+                        maxLines: 5,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (spot.practicalTips.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Tip: ${_safeText(spot.practicalTips, maxLength: 150)}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: Colors.teal.shade800,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                      if (spot.greetingCard.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius:
+                            BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.translate,
+                                size: 18,
+                                color: Colors.teal.shade800,
+                              ),
                               const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.teal.shade50,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(
-                                    color: Colors.teal.shade200,
-                                  ),
-                                ),
+                              Expanded(
                                 child: Text(
-                                  '${spot.currentVisitors}/${spot.hourlyLimit}',
-                                  maxLines: 1,
-                                  softWrap: false,
+                                  _safeText(
+                                    spot.greetingCard,
+                                    maxLength: 150,
+                                  ),
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 13,
                                     fontWeight: FontWeight.w600,
                                     color: Colors.teal.shade900,
                                   ),
@@ -155,134 +1147,96 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                               ),
                             ],
                           ),
-                          if (spot.openHours.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Row(
-                              children: [
-                                const Icon(
-                                  Icons.access_time,
-                                  size: 15,
-                                  color: Colors.grey,
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    _safeText(spot.openHours, maxLength: 60),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: Colors.grey.shade700,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                          const SizedBox(height: 8),
-                          Text(
-                            _safeText(spot.infoParagraph, maxLength: 350),
-                            maxLines: 5,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (spot.practicalTips.isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              'Tip: ${_safeText(spot.practicalTips, maxLength: 150)}',
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: Colors.teal.shade800,
-                                fontWeight: FontWeight.w500,
+                        ),
+                      ],
+                      if (spot.vibeTags.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: spot.vibeTags
+                              .map(
+                                (tag) => Container(
+                              padding:
+                              const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
                               ),
-                            ),
-                          ],
-                          if (spot.greetingCard.isNotEmpty) ...[
-                            const SizedBox(height: 10),
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(10),
                               decoration: BoxDecoration(
-                                color: Colors.teal.shade50,
-                                borderRadius: BorderRadius.circular(8),
+                                color: Colors.grey.shade200,
+                                borderRadius:
+                                BorderRadius.circular(12),
                               ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.translate,
-                                    size: 18,
-                                    color: Colors.teal.shade800,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      _safeText(
-                                        spot.greetingCard,
-                                        maxLength: 150,
-                                      ),
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.teal.shade900,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          if (spot.vibeTags.isNotEmpty) ...[
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: spot.vibeTags
-                                  .map(
-                                    (tag) => Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.grey.shade200,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Text(
-                                    _safeText(tag, maxLength: 30),
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
+                              child: Text(
+                                _safeText(tag, maxLength: 30),
+                                style: const TextStyle(
+                                  fontSize: 12,
                                 ),
-                              )
-                                  .toList(),
+                              ),
                             ),
-                          ],
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              FilledButton.icon(
-                                onPressed: () => _openMapsLink(spot.mapsLink),
-                                icon: const Icon(Icons.directions, size: 18),
-                                label: const Text('Open in Maps'),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: () => _playAudioCue(spot),
-                                icon: const Icon(Icons.headphones, size: 18),
-                                label: const Text('Audio Cue'),
-                              ),
-                            ],
+                          )
+                              .toList(),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: () =>
+                                _openMapsLink(spot.mapsLink),
+                            icon: const Icon(
+                              Icons.directions,
+                              size: 18,
+                            ),
+                            label: const Text('Open in Maps'),
+                          ),
+                          FilledButton.tonalIcon(
+                            onPressed: (isFull || isCheckingIn)
+                                ? null
+                                : () => _handleCheckIn(spot),
+                            icon: const Icon(
+                              Icons.how_to_reg,
+                              size: 18,
+                            ),
+                            label: Text(
+                              isFull ? 'Spot Full' : 'Check In',
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () => _playAudioCue(spot),
+                            icon: const Icon(
+                              Icons.headphones,
+                              size: 18,
+                            ),
+                            label: const Text('Audio Cue'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () =>
+                                _openStreetPhraseSheet(spot),
+                            icon: const Icon(
+                              Icons.record_voice_over,
+                              size: 18,
+                            ),
+                            label: const Text('Local Phrase'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () =>
+                                _triggerPlanBSwap(spotIndex),
+                            icon: const Icon(
+                              Icons.swap_horiz,
+                              size: 18,
+                            ),
+                            label: const Text('Plan B'),
                           ),
                         ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              );
-            },
+              ],
+            ),
           );
         },
       ),
