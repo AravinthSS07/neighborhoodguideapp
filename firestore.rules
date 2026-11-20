@@ -14,13 +14,21 @@ service cloud.firestore {
         && request.resource.data.currentVisitors is int
         && request.resource.data.currentVisitors >= 0;
 
-      // Allow creating spots with validated fields and reasonable bounds
+      // Allow creating spots with validated fields, strict schema bounds, and safe HTTPS links
       allow create: if request.auth != null
         && request.resource.data.spotName is string
+        && request.resource.data.spotName.size() >= 3
         && request.resource.data.spotName.size() <= 120
         && request.resource.data.mapsLink is string
+        && request.resource.data.mapsLink.size() <= 300
+        && request.resource.data.mapsLink.matches('^https://.*')
+        && request.resource.data.infoParagraph is string
+        && request.resource.data.infoParagraph.size() <= 1000
         && request.resource.data.hourlyLimit is int
-        && request.resource.data.currentVisitors is int;
+        && request.resource.data.hourlyLimit >= 1
+        && request.resource.data.hourlyLimit <= 100
+        && request.resource.data.currentVisitors is int
+        && request.resource.data.currentVisitors >= 0;
     }
 
     match /users/{userId} {
