@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
+import '../models/user_profile.dart';
 import '../services/gemini_service.dart';
 import '../services/location_service.dart';
 import '../services/offline_service.dart';
 import '../services/photo_helper.dart';
 import '../services/spot_service.dart';
+import '../services/user_service.dart';
+import '../theme/app_theme.dart';
 
 class DiscoverScreen extends StatefulWidget {
   final ValueChanged<List<SpotCard>> onOpenWalkWithSpots;
@@ -32,6 +35,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
 
   List<SpotCard> _allSpots = [];
   List<SpotCard> _aiSuggestedSpots = [];
+  UserProfile? _userProfile;
   String _activeState = 'Dadra and Nagar Haveli and Daman and Diu';
   String _locationStatus = 'Detecting your live GPS location...';
   bool _isGpsLocked = false;
@@ -43,7 +47,12 @@ class _DiscoverScreenState extends State<DiscoverScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _loadUserProfile();
     _initLocationAndSpots();
+  }
+
+  void _loadUserProfile() {
+    _userProfile = UserService().getProfile();
   }
 
   @override
@@ -88,7 +97,10 @@ class _DiscoverScreenState extends State<DiscoverScreen>
     String state, {
     bool isShuffle = false,
   }) async {
-    final cacheKey = LocationService.normalizeStateName(state);
+    _loadUserProfile();
+    final userTags = _userProfile?.tags ?? const <String>[];
+    final tagsKey = userTags.join('_');
+    final cacheKey = '${LocationService.normalizeStateName(state)}_$tagsKey';
 
     // If not explicitly shuffling, serve directly from RAM cache if already present
     if (!isShuffle &&
@@ -112,6 +124,8 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         state: state,
         count: 4,
         seed: _shuffleSeed,
+        userTags: userTags,
+        userName: _userProfile?.name,
       );
       if (!mounted) return;
 
@@ -235,8 +249,10 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                       ),
                       decoration: BoxDecoration(
                         color: isFull
-                            ? Colors.orange.shade50
-                            : Colors.teal.shade50,
+                            ? (AppTheme.isDark(context)
+                                ? const Color(0xFF3E2723)
+                                : Colors.orange.shade50)
+                            : AppTheme.badgeBackground(context),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Text(
@@ -247,8 +263,10 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
                           color: isFull
-                              ? Colors.orange.shade900
-                              : Colors.teal.shade900,
+                              ? (AppTheme.isDark(context)
+                                  ? const Color(0xFFFFB74D)
+                                  : Colors.orange.shade900)
+                              : AppTheme.badgeText(context),
                         ),
                       ),
                     ),
@@ -265,7 +283,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.teal.shade50,
+                        color: AppTheme.badgeBackground(context),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
@@ -273,7 +291,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
-                          color: Colors.teal.shade900,
+                          color: AppTheme.badgeText(context),
                         ),
                       ),
                     ),
@@ -282,7 +300,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                         '• ${spot.openHours}',
                         style: TextStyle(
                           fontSize: 12,
-                          color: Colors.grey.shade700,
+                          color: AppTheme.subtleText(context),
                         ),
                       ),
                   ],
@@ -307,12 +325,17 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.grey.shade200,
+                          color: AppTheme.softContainer(context),
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
                           tag,
-                          style: const TextStyle(fontSize: 11),
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppTheme.isDark(context)
+                                ? const Color(0xFFD4E0E0)
+                                : Colors.black87,
+                          ),
                         ),
                       ),
                     )
@@ -375,9 +398,9 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.teal.shade50,
+                    color: AppTheme.badgeBackground(context),
                     borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.teal.shade200),
+                    border: Border.all(color: AppTheme.badgeBorder(context)),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -389,7 +412,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                                 ? Icons.gps_fixed
                                 : Icons.location_searching,
                             size: 16,
-                            color: Colors.teal.shade800,
+                            color: AppTheme.badgeText(context),
                           ),
                           const SizedBox(width: 6),
                           Expanded(
@@ -398,7 +421,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
-                                color: Colors.teal.shade900,
+                                color: AppTheme.badgeText(context),
                               ),
                             ),
                           ),
@@ -408,11 +431,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                       DropdownButtonFormField<String>(
                         initialValue: _activeState,
                         isExpanded: true,
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Current State / Region Filter',
                           filled: true,
-                          fillColor: Colors.white,
-                          border: OutlineInputBorder(),
+                          fillColor: AppTheme.isDark(context)
+                              ? const Color(0xFF1E2A2A)
+                              : Colors.white,
+                          border: const OutlineInputBorder(),
                           isDense: true,
                         ),
                         items: LocationService.indianStatesAndUTs.map((state) {
@@ -473,14 +498,14 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
+                      color: AppTheme.softContainer(context),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
                       'No community gems submitted for $_activeState yet. Be the first to add one in "Add Gem"!',
                       style: TextStyle(
                         fontSize: 13,
-                        color: Colors.grey.shade800,
+                        color: AppTheme.subtleText(context),
                       ),
                     ),
                   ),
@@ -489,7 +514,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                 const Divider(),
                 const SizedBox(height: 12),
 
-                // Section 2: AI Highlights in Current State
+                // Section 2: AI Highlights in Current State (Personalized to User Tags)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -504,7 +529,9 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              'AI Highlights in $_activeState',
+                              _userProfile?.name.isNotEmpty == true
+                                  ? 'Curated for ${_userProfile!.name} in $_activeState'
+                                  : 'AI Highlights in $_activeState',
                               style: const TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.bold,
@@ -526,6 +553,47 @@ class _DiscoverScreenState extends State<DiscoverScreen>
                     ),
                   ],
                 ),
+                if (_userProfile != null && _userProfile!.tags.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Text(
+                          'Matched to:',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey.shade700,
+                            fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                      ),
+                      ..._userProfile!.tags.map(
+                        (tag) => Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppTheme.badgeBackground(context),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppTheme.badgeBorder(context)),
+                          ),
+                          child: Text(
+                            '#$tag',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: AppTheme.badgeText(context),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 10),
                 if (_isLoadingAiSpots)
                   Padding(

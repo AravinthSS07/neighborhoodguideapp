@@ -10,7 +10,9 @@ import 'models/spot_card.dart';
 import 'services/offline_service.dart';
 import 'services/pilot_seed_service.dart';
 import 'services/notification_service.dart';
+import 'services/theme_service.dart';
 import 'services/user_service.dart';
+import 'theme/app_theme.dart';
 import 'screens/discover_screen.dart';
 import 'screens/match_vibe_screen.dart';
 import 'screens/pocket_guide_screen.dart';
@@ -92,16 +94,20 @@ class _NeighborhoodGuideAppState extends State<NeighborhoodGuideApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Neighborhood Guide',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorSchemeSeed: Colors.teal,
-        useMaterial3: true,
-      ),
-      home: _isOnboardingCompleted
-          ? MainNavigationShell(onResetOnboarding: _handleResetOnboarding)
-          : OnboardingChatScreen(onCompleted: _handleOnboardingCompleted),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: ThemeService().themeModeNotifier,
+      builder: (context, themeMode, _) {
+        return MaterialApp(
+          title: 'Neighborhood Guide',
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          darkTheme: AppTheme.darkTheme,
+          themeMode: themeMode,
+          home: _isOnboardingCompleted
+              ? MainNavigationShell(onResetOnboarding: _handleResetOnboarding)
+              : OnboardingChatScreen(onCompleted: _handleOnboardingCompleted),
+        );
+      },
     );
   }
 }

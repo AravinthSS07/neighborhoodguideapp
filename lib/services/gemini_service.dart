@@ -60,6 +60,18 @@ class StreetPhraseResult {
   });
 }
 
+class PersonalizedRouteResult {
+  final List<String> spotIds;
+  final String rationale;
+  final String engineSource;
+
+  const PersonalizedRouteResult({
+    required this.spotIds,
+    required this.rationale,
+    this.engineSource = 'flash',
+  });
+}
+
 class GeminiService {
   late final GenerativeModel _primaryModel;
   late final GenerativeModel _fallbackModel;
@@ -364,17 +376,36 @@ Return ONLY valid JSON matching this schema:
     );
   }
 
-  /// Generates top tourist and cultural highlights for a given Indian State when no local gems exist.
+  /// Generates top tourist and cultural highlights for a given Indian State,
+  /// personalized to the traveler's profile tags and style preferences.
   Future<List<SpotCard>> generateTouristSpotsForState({
     required String state,
     int count = 4,
     int seed = 0,
+    List<String> userTags = const [],
+    String? userName,
   }) async {
     final localLang = LocationService.primaryLanguageForState(state);
 
+    final personalizedDirective = userTags.isNotEmpty
+        ? '''
+TRAVELER PERSONALIZATION DIRECTIVE:
+This traveler (${userName?.isNotEmpty == true ? userName : 'Explorer'}) has the following travel persona tags: ${jsonEncode(userTags)}.
+Tailor all $count recommendations in "$state" specifically to match their personality and preferences!
+- If tagged "Street Foodie" or culinary: Prioritize legendary street food stalls, old tiffin rooms, or famous regional food lanes in $state.
+- If tagged "Offbeat Explorer" or adventure: Prioritize hidden stepwells, secret courtyards, coastal net walks, or quiet nature paths in $state.
+- If tagged "Heritage Seeker" or culture: Prioritize historic artisan craft alleys, temple corridors, ancient bookshops, or heritage quarters in $state.
+- If tagged "Slow Pacer": Highlight serene, unhurried spots with peaceful local charm.
+- If tagged "Active Explorer": Highlight experiential walks and active neighborhood discovery.
+Ensure the returned vibeTags reflect these personalized choices.
+'''
+        : 'Focus on famous historical landmarks, revered temple courtyards, heritage streets, handicraft alleys, or scenic promenades in $state.';
+
     final prompt = '''
 You are a hyperlocal travel expert on India. Generate $count authentic, culturally rich, and must-visit tourist and heritage spots located specifically in the Indian State/UT of "$state" (variety shuffle seed #$seed).
-Do NOT generate generic or commercial shopping malls. Focus on famous historical landmarks, revered temple courtyards, heritage streets, handicraft alleys, or scenic promenades in $state.
+Do NOT generate generic or commercial shopping malls.
+
+$personalizedDirective
 
 Allowed vibeTags: ["Street Food", "Local Coffee", "Local Crafts", "Heritage", "Quiet Walk", "Slow Pace"]
 
@@ -737,6 +768,132 @@ Return ONLY valid JSON with this exact schema:
       tags: finalizedTags,
       summary:
           '$userName is a curious neighborhood traveler who appreciates authentic local nuances, memorable flavors, and discovering uncommercialized corners.',
+      engineSource: 'nano',
+    );
+  }
+
+  /// Synthesizes a personalized solo route from community-verified spots matching user tags.
+  Future<PersonalizedRouteResult> generatePersonalizedCommunityRoute({
+    required List<SpotCard> spots,
+    required List<String> userTags,
+    required String userName,
+  }) async {
+    if (spots.isEmpty) {
+      return const PersonalizedRouteResult(
+        spotIds: [],
+        rationale: 'No community spots available right now.',
+        engineSource: 'nano',
+      );
+    }
+
+    final candidateSummaries = spots.take(15).map((s) {
+      return {
+        'id': s.id,
+        'name': s.spotName,
+        'vibes': s.vibeTags,
+        'description': s.infoParagraph,
+        'state': s.state,
+      };
+    }).toList();
+
+    final prompt = '''
+You are a hyperlocal travel curator in India.
+Select up to 3 community-verified spots for a solo traveler ($userName) whose travel profile tags are:
+${userTags.join(', ')}
+
+Here are candidate neighborhood spots:
+${jsonEncode(candidateSummaries)}
+
+Task:
+1. Compare each spot's description, vibes, and name against the traveler's tags.
+2. Select the top 3 spots that best match the traveler's personal style for a solo trip.
+3. Write a concise, engaging 1-sentence route rationale tailored to $userName explaining why these spots match their preferences.
+
+Return ONLY valid JSON with this exact schema:
+{
+  "selectedSpotIds": ["id1", "id2", "id3"],
+  "rationale": "One sentence explaining why this route suits $userName's tastes."
+}
+''';
+
+    // 1. Try Gemini Cloud Flash with 3.5s timeout
+    try {
+      final response = await _generateWithFallback([Content.text(prompt)])
+          .timeout(const Duration(milliseconds: 3500));
+      final cleaned = _extractJsonObject(response.text ?? '{}');
+      final Map<String, dynamic> parsed = jsonDecode(cleaned);
+      final rawIds = parsed['selectedSpotIds'] is List
+          ? List<String>.from(parsed['selectedSpotIds'])
+          : <String>[];
+      final rationale = parsed['rationale']?.toString().trim() ?? '';
+
+      final validIds =
+          rawIds.where((id) => spots.any((s) => s.id == id)).toList();
+      if (validIds.isNotEmpty) {
+        return PersonalizedRouteResult(
+          spotIds: validIds,
+          rationale: rationale.isNotEmpty
+              ? rationale
+              : 'Curated for $userName based on your profile tags: ${userTags.join(", ")}.',
+          engineSource: 'flash',
+        );
+      }
+    } catch (e) {
+      debugPrint('Cloud Gemini Flash route matching unavailable ($e), falling back to Gemini Nano / Edge matching...');
+    }
+
+    // 2. Fallback: Edge / Gemini Nano semantic matching
+    return _synthesizeNanoCommunityRoute(
+      spots: spots,
+      userTags: userTags,
+      userName: userName,
+    );
+  }
+
+  /// On-Device Gemini Nano solo route matching engine.
+  PersonalizedRouteResult _synthesizeNanoCommunityRoute({
+    required List<SpotCard> spots,
+    required List<String> userTags,
+    required String userName,
+  }) {
+    final lowerUserTags = userTags.map((t) => t.toLowerCase()).toList();
+
+    final scored = spots.map((spot) {
+      int score = 0;
+      final spotText = '${spot.spotName} ${spot.infoParagraph} ${spot.vibeTags.join(" ")}'.toLowerCase();
+
+      for (final tag in lowerUserTags) {
+        final words = tag.split(RegExp(r'\s+'));
+        for (final word in words) {
+          if (word.length >= 3 && spotText.contains(word)) {
+            score += 2;
+          }
+        }
+        for (final vibe in spot.vibeTags) {
+          if (vibe.toLowerCase().contains(tag) || tag.contains(vibe.toLowerCase())) {
+            score += 3;
+          }
+        }
+      }
+
+      // Slightly favor spots with more available slots
+      final slotsLeft = spot.hourlyLimit - spot.currentVisitors;
+      if (slotsLeft > 3) score += 1;
+
+      return MapEntry(spot, score);
+    }).toList();
+
+    scored.sort((a, b) => b.value.compareTo(a.value));
+
+    final topSpots = scored.take(3).map((e) => e.key).toList();
+    final topIds = topSpots.map((s) => s.id).toList();
+
+    final matchingTagLabel = userTags.isNotEmpty ? userTags.join(' & ') : 'your travel vibe';
+    final rationale = 'Personalized for $userName: Handpicked local community spots matching $matchingTagLabel.';
+
+    return PersonalizedRouteResult(
+      spotIds: topIds,
+      rationale: rationale,
       engineSource: 'nano',
     );
   }

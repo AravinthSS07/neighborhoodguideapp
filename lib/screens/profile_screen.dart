@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../models/user_profile.dart';
+import '../services/theme_service.dart';
 import '../services/user_service.dart';
+import '../theme/app_theme.dart';
 
 class ProfileScreen extends StatefulWidget {
   final VoidCallback? onResetOnboarding;
@@ -13,6 +15,7 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   UserProfile? _profile;
+  bool _isDarkMode = ThemeService().isDarkMode;
 
   @override
   void initState() {
@@ -104,9 +107,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.teal.shade50,
+                      color: AppTheme.badgeBackground(context),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.teal.shade200),
+                      border: Border.all(color: AppTheme.badgeBorder(context)),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -114,7 +117,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Icon(
                           Icons.verified,
                           size: 14,
-                          color: Colors.teal.shade800,
+                          color: AppTheme.badgeText(context),
                         ),
                         const SizedBox(width: 4),
                         Text(
@@ -122,7 +125,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: Colors.teal.shade900,
+                            color: AppTheme.badgeText(context),
                           ),
                         ),
                       ],
@@ -146,16 +149,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: Colors.teal.shade50.withValues(alpha: 0.5),
+                  color: AppTheme.highlightContainer(context),
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.teal.shade200),
+                  border: Border.all(color: AppTheme.badgeBorder(context)),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Icon(
                       Icons.auto_awesome,
-                      color: Colors.teal.shade700,
+                      color: AppTheme.badgeText(context),
                       size: 20,
                     ),
                     const SizedBox(width: 10),
@@ -165,7 +168,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         style: TextStyle(
                           fontSize: 13,
                           height: 1.4,
-                          color: Colors.teal.shade900,
+                          color: AppTheme.highlightText(context),
                         ),
                       ),
                     ),
@@ -192,9 +195,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   return Chip(
                     avatar: const Icon(Icons.tag, size: 16),
                     label: Text(tag),
-                    backgroundColor: Colors.teal.shade50,
+                    backgroundColor: AppTheme.badgeBackground(context),
                     labelStyle: TextStyle(
-                      color: Colors.teal.shade900,
+                      color: AppTheme.badgeText(context),
                       fontWeight: FontWeight.w600,
                     ),
                   );
@@ -207,32 +210,88 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             const SizedBox(height: 24),
 
-            // Onboarding Answers summary
-            if (profile != null && profile.preferences.isNotEmpty) ...[
-              const Text(
-                'Saved Preferences',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
+            // Saved Preferences & Settings
+            const Text(
+              'Saved Preferences',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              margin: EdgeInsets.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  children: [
+                    SwitchListTile.adaptive(
+                      title: const Text(
+                        'Dark Theme',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      subtitle: Text(
+                        _isDarkMode ? 'Dark mode enabled' : 'Light mode enabled',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      secondary: Icon(
+                        _isDarkMode ? Icons.dark_mode : Icons.light_mode,
+                        color: Colors.teal,
+                      ),
+                      value: _isDarkMode,
+                      onChanged: (val) {
+                        setState(() => _isDarkMode = val);
+                        ThemeService().setDarkMode(val);
+                      },
+                    ),
+                    if (profile != null && profile.preferences.isNotEmpty) ...[
+                      const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.psychology,
+                                  size: 18,
+                                  color: Colors.teal.shade700,
+                                ),
+                                const SizedBox(width: 6),
+                                const Text(
+                                  'Travel Style Notes',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              profile.preferences,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Theme.of(context)
+                                    .textTheme
+                                    .bodyMedium
+                                    ?.color
+                                    ?.withValues(alpha: 0.8),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade100,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  profile.preferences,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: Colors.grey.shade800,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 32),
-            ],
+            ),
+            const SizedBox(height: 32),
 
             // Development / Judge Presentation Demo Reset Button
             const Divider(),

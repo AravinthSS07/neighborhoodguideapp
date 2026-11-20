@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/user_profile.dart';
 import '../services/gemini_service.dart';
 import '../services/user_service.dart';
+import '../theme/app_theme.dart';
 
 class ChatMessage {
   final bool isUser;
@@ -248,9 +249,9 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
             margin: const EdgeInsets.only(right: 12),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
-              color: Colors.grey.shade100,
+              color: AppTheme.softContainer(context),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.grey.shade300),
+              border: Border.all(color: AppTheme.badgeBorder(context)),
             ),
             child: Text(
               _isCompleted
@@ -259,7 +260,7 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.bold,
-                color: Colors.grey.shade800,
+                color: AppTheme.badgeText(context),
               ),
             ),
           ),
@@ -397,11 +398,11 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
               children: [
                 CircleAvatar(
                   radius: 16,
-                  backgroundColor: Colors.teal.shade50,
+                  backgroundColor: AppTheme.badgeBackground(context),
                   child: Icon(
                     Icons.auto_awesome,
                     size: 16,
-                    color: Colors.teal.shade800,
+                    color: AppTheme.badgeText(context),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -412,7 +413,7 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
                       vertical: 12,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
+                      color: AppTheme.softContainer(context),
                       borderRadius: const BorderRadius.only(
                         topRight: Radius.circular(16),
                         bottomLeft: Radius.circular(16),
@@ -424,7 +425,7 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
                       style: TextStyle(
                         fontSize: 14,
                         height: 1.4,
-                        color: Colors.grey.shade900,
+                        color: Theme.of(context).textTheme.bodyMedium?.color,
                       ),
                     ),
                   ),
@@ -446,12 +447,17 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
       margin: const EdgeInsets.only(left: 40, top: 4, bottom: 8),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.teal.shade300, width: 1.5),
+        border: Border.all(
+          color: AppTheme.isDark(context)
+              ? AppTheme.darkBorder
+              : Colors.teal.shade300,
+          width: 1.5,
+        ),
         boxShadow: [
           BoxShadow(
-            color: Colors.teal.shade100.withValues(alpha: 0.3),
+            color: Colors.black.withValues(alpha: 0.1),
             blurRadius: 8,
             offset: const Offset(0, 4),
           ),
@@ -462,7 +468,7 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.badge, color: Colors.teal.shade800, size: 20),
+              Icon(Icons.badge, color: AppTheme.badgeText(context), size: 20),
               const SizedBox(width: 8),
               Text(
                 '$_userName\'s Traveler Profile',
@@ -479,7 +485,7 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
             style: TextStyle(
               fontSize: 13,
               height: 1.4,
-              color: Colors.grey.shade800,
+              color: Theme.of(context).textTheme.bodyMedium?.color,
             ),
           ),
           const SizedBox(height: 12),
@@ -490,11 +496,11 @@ class _OnboardingChatScreenState extends State<OnboardingChatScreen> {
               return Chip(
                 avatar: const Icon(Icons.tag, size: 14),
                 label: Text(tag),
-                backgroundColor: Colors.teal.shade50,
+                backgroundColor: AppTheme.badgeBackground(context),
                 labelStyle: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.bold,
-                  color: Colors.teal.shade900,
+                  color: AppTheme.badgeText(context),
                 ),
               );
             }).toList(),

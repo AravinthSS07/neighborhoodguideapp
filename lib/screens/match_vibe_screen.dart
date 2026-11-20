@@ -1,9 +1,16 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
+import '../models/user_profile.dart';
 import '../services/crowd_service.dart';
+import '../services/gemini_service.dart';
 import '../services/notification_service.dart';
+import '../services/offline_service.dart';
 import '../services/spot_service.dart';
+import '../services/user_service.dart';
+import '../theme/app_theme.dart';
 
 class MatchVibeScreen extends StatefulWidget {
   final ValueChanged<List<SpotCard>>? onStartWalk;
@@ -36,17 +43,170 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
   bool _hasGenerated = false;
   bool _isStartingWalk = false;
   final CrowdService _crowdService = CrowdService();
+  final GeminiService _geminiService = GeminiService();
+
+  // Static in-memory session cache (persists across tab switches within app run)
+  static List<SpotCard>? _cachedAiRoute;
+  static String? _cachedAiRationale;
+  static String? _cachedAiEngineSource;
+
+  static const String _hiveAiRouteKey = 'cached_ai_match_vibe_route';
+  static const String _hiveAiRationaleKey = 'cached_ai_match_vibe_rationale';
+  static const String _hiveAiEngineKey = 'cached_ai_match_vibe_engine';
+
+  // AI-suggested route state
+  UserProfile? _userProfile;
+  List<SpotCard> _aiSuggestedRoute = [];
+  String _aiRationale = '';
+  String _aiEngineSource = 'flash';
+  bool _isLoadingAiRoute = false;
+  bool _isStartingAiWalk = false;
 
   @override
   void initState() {
     super.initState();
     _stopCountController = TextEditingController(text: '$_stopCount');
+    _userProfile = UserService().getProfile();
+    _loadAiSuggestedRoute();
   }
 
   @override
   void dispose() {
     _stopCountController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadAiSuggestedRoute({bool isShuffle = false}) async {
+    // 1. If not an explicit shuffle, serve directly from in-memory cache if available
+    if (!isShuffle && _cachedAiRoute != null && _cachedAiRoute!.isNotEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _aiSuggestedRoute = _cachedAiRoute!;
+        _aiRationale = _cachedAiRationale ?? '';
+        _aiEngineSource = _cachedAiEngineSource ?? 'flash';
+        _isLoadingAiRoute = false;
+      });
+      return;
+    }
+
+    // 2. If not an explicit shuffle, check persistent Hive storage next
+    if (!isShuffle) {
+      try {
+        final box = Hive.box(OfflineService.boxName);
+        final rawRoute = box.get(_hiveAiRouteKey);
+        final rawRationale = box.get(_hiveAiRationaleKey);
+        final rawEngine = box.get(_hiveAiEngineKey);
+
+        if (rawRoute is String && rawRoute.isNotEmpty) {
+          final List decoded = jsonDecode(rawRoute);
+          final spots = decoded
+              .map((e) => SpotCard.fromMap(
+                    e['id']?.toString() ?? '',
+                    Map<String, dynamic>.from(e),
+                  ))
+              .toList();
+
+          if (spots.isNotEmpty) {
+            _cachedAiRoute = spots;
+            _cachedAiRationale = rawRationale is String ? rawRationale : '';
+            _cachedAiEngineSource = rawEngine is String ? rawEngine : 'flash';
+
+            if (!mounted) return;
+            setState(() {
+              _aiSuggestedRoute = spots;
+              _aiRationale = _cachedAiRationale!;
+              _aiEngineSource = _cachedAiEngineSource!;
+              _isLoadingAiRoute = false;
+            });
+            return;
+          }
+        }
+      } catch (e) {
+        debugPrint('Cache read error: $e');
+      }
+    }
+
+    // 3. Otherwise (isShuffle == true or cache miss), generate fresh AI suggestions
+    if (!mounted) return;
+    setState(() => _isLoadingAiRoute = true);
+
+    try {
+      final allSpots = await SpotService().getVerifiedSpots();
+      // Filter candidates for single traveler (solo capacity >= 1 and not a tourist trap)
+      final soloEligible = allSpots.where((s) {
+        final remaining = s.hourlyLimit - s.currentVisitors;
+        return !s.isTouristTrap && remaining >= 1;
+      }).toList();
+
+      if (soloEligible.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _aiSuggestedRoute = [];
+          _aiRationale =
+              'No uncrowded community spots currently available for solo trips.';
+          _isLoadingAiRoute = false;
+        });
+        return;
+      }
+
+      final tags = _userProfile?.tags ?? ['Neighborhood Lover'];
+      final name = _userProfile?.name ?? 'Traveler';
+
+      final result = await _geminiService.generatePersonalizedCommunityRoute(
+        spots: soloEligible,
+        userTags: tags,
+        userName: name,
+      );
+
+      final routeSpots = <SpotCard>[];
+      for (final id in result.spotIds) {
+        final match = soloEligible.firstWhere(
+          (s) => s.id == id,
+          orElse: () => soloEligible.first,
+        );
+        if (!routeSpots.any((s) => s.id == match.id)) {
+          routeSpots.add(match);
+        }
+      }
+
+      for (final s in soloEligible) {
+        if (routeSpots.length >= 3) break;
+        if (!routeSpots.any((existing) => existing.id == s.id)) {
+          routeSpots.add(s);
+        }
+      }
+
+      // Update in-memory session cache
+      _cachedAiRoute = routeSpots;
+      _cachedAiRationale = result.rationale;
+      _cachedAiEngineSource = result.engineSource;
+
+      // Update persistent Hive storage
+      try {
+        final box = Hive.box(OfflineService.boxName);
+        final serialized = jsonEncode(
+          routeSpots.map((s) => {'id': s.id, ...s.toMap()}).toList(),
+        );
+        await box.put(_hiveAiRouteKey, serialized);
+        await box.put(_hiveAiRationaleKey, result.rationale);
+        await box.put(_hiveAiEngineKey, result.engineSource);
+      } catch (e) {
+        debugPrint('Failed to save AI route to Hive: $e');
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _aiSuggestedRoute = routeSpots;
+        _aiRationale = result.rationale;
+        _aiEngineSource = result.engineSource;
+        _isLoadingAiRoute = false;
+      });
+    } catch (e) {
+      debugPrint('Error loading AI route: $e');
+      if (mounted) {
+        setState(() => _isLoadingAiRoute = false);
+      }
+    }
   }
 
   void _swapRouteSpot(int index) {
@@ -110,14 +270,25 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
     );
   }
 
-  Future<void> _handleStartWalk() async {
-    if (_matchedRoute.isEmpty || widget.onStartWalk == null || _isStartingWalk) return;
+  Future<void> _startTripWithSpots(
+    List<SpotCard> spots, {
+    required bool isAiRoute,
+  }) async {
+    if (spots.isEmpty || widget.onStartWalk == null) return;
+    if (isAiRoute && _isStartingAiWalk) return;
+    if (!isAiRoute && _isStartingWalk) return;
 
-    setState(() => _isStartingWalk = true);
+    setState(() {
+      if (isAiRoute) {
+        _isStartingAiWalk = true;
+      } else {
+        _isStartingWalk = true;
+      }
+    });
 
     try {
       final updatedSpots = <SpotCard>[];
-      for (final spot in _matchedRoute) {
+      for (final spot in spots) {
         final result = await _crowdService.checkInToSpot(spot.id);
         if (result.success) {
           updatedSpots.add(
@@ -164,9 +335,19 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
       widget.onStartWalk!(updatedSpots);
     } finally {
       if (mounted) {
-        setState(() => _isStartingWalk = false);
+        setState(() {
+          if (isAiRoute) {
+            _isStartingAiWalk = false;
+          } else {
+            _isStartingWalk = false;
+          }
+        });
       }
     }
+  }
+
+  Future<void> _handleStartWalk() async {
+    await _startTripWithSpots(_matchedRoute, isAiRoute: false);
   }
 
   Future<void> _generateRankedRoute() async {
@@ -294,6 +475,17 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          Row(
+            children: [
+              const Icon(Icons.tune, size: 20, color: Colors.teal),
+              const SizedBox(width: 8),
+              const Text(
+                'Custom Route Builder',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           const Text(
             'Group Size (Crowd-Cap Check)',
             style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
@@ -701,8 +893,339 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
               }),
             ],
           ],
+          const SizedBox(height: 24),
+          const Divider(thickness: 1.5),
+          const SizedBox(height: 16),
+          _buildAiSuggestedSection(),
+          const SizedBox(height: 16),
         ],
       ),
+    );
+  }
+
+  Widget _buildAiSuggestedSection() {
+    final travelerName = _userProfile?.name.trim().isNotEmpty == true
+        ? _userProfile!.name
+        : 'You';
+    final userTags = _userProfile?.tags ?? [];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'AI Suggested Route for $travelerName',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Curated community spots matched to your traveler profile',
+                    style: TextStyle(fontSize: 13, color: Colors.black54),
+                  ),
+                ],
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppTheme.badgeBackground(context),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppTheme.badgeBorder(context)),
+                  ),
+                  child: Text(
+                    'Solo Route (1 Traveler)',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.badgeText(context),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: _aiEngineSource == 'nano'
+                        ? (AppTheme.isDark(context)
+                            ? const Color(0xFF3E2723)
+                            : Colors.amber.shade50)
+                        : (AppTheme.isDark(context)
+                            ? const Color(0xFF0D2538)
+                            : Colors.blue.shade50),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    _aiEngineSource == 'nano' ? 'Nano Edge' : 'Flash AI',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w500,
+                      color: _aiEngineSource == 'nano'
+                          ? (AppTheme.isDark(context)
+                              ? const Color(0xFFFFB74D)
+                              : Colors.amber.shade900)
+                          : (AppTheme.isDark(context)
+                              ? const Color(0xFF90CAF9)
+                              : Colors.blue.shade900),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (userTags.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: userTags.map((tag) {
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppTheme.badgeBackground(context),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '#$tag',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.badgeText(context),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+        if (_isLoadingAiRoute)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(
+              child: Column(
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 10),
+                  Text('AI is matching community spots to your profile...'),
+                ],
+              ),
+            ),
+          )
+        else if (_aiSuggestedRoute.isNotEmpty) ...[
+          if (_aiRationale.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.highlightContainer(context),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.badgeBorder(context)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.auto_awesome, size: 18, color: AppTheme.badgeText(context)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _aiRationale,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontStyle: FontStyle.italic,
+                        color: AppTheme.highlightText(context),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          ..._aiSuggestedRoute.asMap().entries.map((entry) {
+            final stopIndex = entry.key + 1;
+            final spot = entry.value;
+            final slotsLeft = spot.hourlyLimit - spot.currentVisitors;
+
+            return Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        CircleAvatar(
+                          radius: 13,
+                          backgroundColor: Colors.teal.shade700,
+                          child: Text(
+                            '$stopIndex',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            spot.spotName,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.teal.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '$slotsLeft slots left',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.teal.shade900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      spot.infoParagraph,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    if (spot.practicalTips.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Tip: ${spot.practicalTips}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey.shade700,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: spot.vibeTags.map((tag) {
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.grey.shade200,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            tag,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () => _openMapsLink(spot.mapsLink),
+                        icon: const Icon(Icons.directions, size: 16),
+                        label: const Text('Preview in Maps'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: _isStartingAiWalk
+                      ? null
+                      : () => _startTripWithSpots(
+                            _aiSuggestedRoute,
+                            isAiRoute: true,
+                          ),
+                  icon: _isStartingAiWalk
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.directions_walk, size: 18),
+                  label: Text(
+                    _isStartingAiWalk ? 'Checking In...' : 'Start Trip',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              OutlinedButton.icon(
+                onPressed: _isLoadingAiRoute
+                    ? null
+                    : () => _loadAiSuggestedRoute(isShuffle: true),
+                icon: const Icon(Icons.shuffle, size: 18),
+                label: const Text('Shuffle'),
+              ),
+            ],
+          ),
+        ] else ...[
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  const Text(
+                    'No community spots currently match your profile tags for a solo trip.',
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: () => _loadAiSuggestedRoute(isShuffle: true),
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('Retry AI Matching'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
