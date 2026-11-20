@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 
 class PhotoHelper {
@@ -48,7 +48,7 @@ class PhotoHelper {
         width: width,
         fit: BoxFit.cover,
         cacheWidth: 600,
-        errorBuilder: (_, __, ___) => _fallbackBox(height, width),
+        errorBuilder: (_, _, _) => _fallbackBox(height, width),
       );
     }
 
@@ -69,7 +69,7 @@ class PhotoHelper {
         fit: BoxFit.cover,
         cacheWidth: 600,
         gaplessPlayback: true,
-        errorBuilder: (_, __, ___) => _fallbackBox(height, width),
+        errorBuilder: (_, _, _) => _fallbackBox(height, width),
       );
     } catch (_) {
       return _fallbackBox(height, width);
