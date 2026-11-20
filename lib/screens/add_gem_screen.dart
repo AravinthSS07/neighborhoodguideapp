@@ -49,6 +49,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Maximum 2 street photos allowed per spot.'),
+          duration: Duration(seconds: 5),
         ),
       );
       return;
@@ -65,7 +66,10 @@ class _AddGemScreenState extends State<AddGemScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString())),
+          SnackBar(
+            content: Text(e.toString()),
+            duration: const Duration(seconds: 5),
+          ),
         );
       }
     }
@@ -78,6 +82,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please select at least 1 vibe for this place.'),
+          duration: Duration(seconds: 5),
         ),
       );
       return;
@@ -116,7 +121,10 @@ class _AddGemScreenState extends State<AddGemScreen> {
       if (mounted) {
         setState(() => _isSubmitting = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Verification & submission failed: $e')),
+          SnackBar(
+            content: Text('Verification & submission failed: $e'),
+            duration: const Duration(seconds: 5),
+          ),
         );
       }
     }
@@ -127,7 +135,10 @@ class _AddGemScreenState extends State<AddGemScreen> {
       _submittedPreview = null;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Verified local gem saved!')),
+      const SnackBar(
+        content: Text('Verified local gem saved!'),
+        duration: Duration(seconds: 5),
+      ),
     );
   }
 
@@ -512,7 +523,7 @@ class _AddGemScreenState extends State<AddGemScreen> {
                                 content: Text(
                                   'You can pick up to 3 vibes.',
                                 ),
-                                duration: Duration(seconds: 1),
+                                duration: Duration(seconds: 5),
                               ),
                             );
                           }

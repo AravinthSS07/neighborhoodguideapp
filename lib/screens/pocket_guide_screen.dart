@@ -4,7 +4,6 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
-import '../services/crowd_service.dart';
 import '../services/gemini_service.dart';
 import '../services/offline_service.dart';
 import '../services/photo_helper.dart';
@@ -12,8 +11,15 @@ import '../services/spot_service.dart';
 
 class PocketGuideScreen extends StatefulWidget {
   final List<SpotCard>? initialRoute;
+  final VoidCallback? onClearRoute;
+  final VoidCallback? onNavigateToMatchVibe;
 
-  const PocketGuideScreen({super.key, this.initialRoute});
+  const PocketGuideScreen({
+    super.key,
+    this.initialRoute,
+    this.onClearRoute,
+    this.onNavigateToMatchVibe,
+  });
 
   @override
   State<PocketGuideScreen> createState() => _PocketGuideScreenState();
@@ -21,17 +27,14 @@ class PocketGuideScreen extends StatefulWidget {
 
 class _PocketGuideScreenState extends State<PocketGuideScreen> {
   final FlutterTts _tts = FlutterTts();
-  final CrowdService _crowdService = CrowdService();
   final GeminiService _geminiService = GeminiService();
   final OfflineService _offlineService = OfflineService();
 
   List<SpotCard> _allVerifiedSpots = [];
   List<SpotCard> _displayedSpots = [];
   final Set<String> _swappedOutIds = {};
-  final Set<String> _checkingInIds = {};
 
   bool _isLoading = true;
-  bool _isResetting = false;
   bool _isOfflineMode = false;
   String? _errorMessage;
   int _phraseSessionCounter = 0;
@@ -53,17 +56,23 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
   @override
   void didUpdateWidget(covariant PocketGuideScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialRoute != null &&
-        widget.initialRoute != oldWidget.initialRoute) {
-      final updated = List<SpotCard>.from(widget.initialRoute!);
-      setState(() {
-        _swappedOutIds.clear();
-        _displayedSpots = updated;
-      });
-      _offlineService.saveWalkOffline(
-        activeRoute: updated,
-        backupPool: _allVerifiedSpots,
-      );
+    if (widget.initialRoute != oldWidget.initialRoute) {
+      if (widget.initialRoute != null && widget.initialRoute!.isNotEmpty) {
+        final updated = List<SpotCard>.from(widget.initialRoute!);
+        setState(() {
+          _swappedOutIds.clear();
+          _displayedSpots = updated;
+        });
+        _offlineService.saveWalkOffline(
+          activeRoute: updated,
+          backupPool: _allVerifiedSpots,
+        );
+      } else {
+        setState(() {
+          _swappedOutIds.clear();
+          _displayedSpots.clear();
+        });
+      }
     }
   }
 
@@ -86,17 +95,16 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
       if (!mounted) return;
 
       final activeRoute = (widget.initialRoute != null &&
-          widget.initialRoute!.isNotEmpty)
+              widget.initialRoute!.isNotEmpty)
           ? List<SpotCard>.from(widget.initialRoute!)
-          : spots
-          .where((s) => !s.isTouristTrap && s.currentVisitors < s.hourlyLimit)
-          .take(3)
-          .toList();
+          : <SpotCard>[];
 
-      await _offlineService.saveWalkOffline(
-        activeRoute: activeRoute,
-        backupPool: spots,
-      );
+      if (activeRoute.isNotEmpty) {
+        await _offlineService.saveWalkOffline(
+          activeRoute: activeRoute,
+          backupPool: spots,
+        );
+      }
 
       setState(() {
         _allVerifiedSpots = spots;
@@ -119,26 +127,13 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
         });
       } else {
         setState(() {
-          _errorMessage =
-          'Offline and no walk cached yet. Connect once to save your route.';
+          _allVerifiedSpots = cached?.backupPool ?? [];
+          _displayedSpots = [];
           _isOfflineMode = true;
           _isLoading = false;
         });
       }
     }
-  }
-
-  Future<void> _saveCurrentWalkManually() async {
-    await _offlineService.saveWalkOffline(
-      activeRoute: _displayedSpots,
-      backupPool: _allVerifiedSpots,
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Walk, photos & greeting cards saved for Airplane Mode!'),
-      ),
-    );
   }
 
   String _safeText(String input, {int maxLength = 300}) {
@@ -154,7 +149,10 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!launched && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open Google Maps link.')),
+        const SnackBar(
+          content: Text('Could not open Google Maps link.'),
+          duration: Duration(seconds: 5),
+        ),
       );
     }
   }
@@ -291,46 +289,162 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                         style: TextStyle(color: Colors.orange.shade900),
                       )
                     else if (extractedText != null)
-                        Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: Colors.teal.shade50,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Colors.teal.shade200),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Text(
-                                'Extracted Text:',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              SelectableText(
-                                extractedText!.isEmpty
-                                    ? 'No readable text detected in this image.'
-                                    : extractedText!,
-                                style: const TextStyle(fontSize: 14),
-                              ),
-                              if (extractedText!.isNotEmpty) ...[
-                                const SizedBox(height: 10),
-                                OutlinedButton.icon(
-                                  onPressed: () => _speakText(extractedText!),
-                                  icon: const Icon(Icons.volume_up, size: 18),
-                                  label: const Text('Read Aloud'),
-                                ),
-                              ],
-                            ],
-                          ),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.teal.shade50,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.teal.shade200),
                         ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Extracted Text:',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            SelectableText(
+                              extractedText!.isEmpty
+                                  ? 'No readable text detected in this image.'
+                                  : extractedText!,
+                              style: const TextStyle(fontSize: 14),
+                            ),
+                            if (extractedText!.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              OutlinedButton.icon(
+                                onPressed: () => _speakText(extractedText!),
+                                icon: const Icon(Icons.volume_up, size: 18),
+                                label: const Text('Read Aloud'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                   ],
                 ),
               ),
             );
           },
+        );
+      },
+    );
+  }
+
+  Future<void> _saveWalkOfflineAction() async {
+    if (_displayedSpots.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No active walk to save. Build a route in Match Vibe first.',
+          ),
+          duration: Duration(seconds: 5),
+        ),
+      );
+      return;
+    }
+    await _offlineService.saveWalkOffline(
+      activeRoute: _displayedSpots,
+      backupPool: _allVerifiedSpots,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Walk, photos & greeting cards saved for Airplane Mode!'),
+        duration: Duration(seconds: 5),
+      ),
+    );
+  }
+
+  Future<void> _clearOfflineDownloadsAction() async {
+    await _offlineService.clearAllOfflineVault();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Offline vault downloads cleared from device storage.'),
+        duration: Duration(seconds: 5),
+      ),
+    );
+  }
+
+  void _showToolsModal() {
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Text(
+                    'Pocket Guide Tools',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.teal.shade50,
+                    child: Icon(
+                      Icons.document_scanner_outlined,
+                      color: Colors.teal.shade800,
+                    ),
+                  ),
+                  title: const Text('Offline Sign & Menu Reader'),
+                  subtitle:
+                      const Text('On-device OCR scanner with audio readout'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _openOfflineSignScanner();
+                  },
+                ),
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.teal.shade50,
+                    child: Icon(
+                      Icons.download,
+                      color: Colors.teal.shade800,
+                    ),
+                  ),
+                  title: const Text('Save Walk Offline'),
+                  subtitle: const Text(
+                    'Download active route & cards for Airplane Mode',
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _saveWalkOfflineAction();
+                  },
+                ),
+                ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.red.shade50,
+                    child: Icon(
+                      Icons.delete_outline,
+                      color: Colors.red.shade700,
+                    ),
+                  ),
+                  title: const Text('Clear Offline Downloads'),
+                  subtitle:
+                      const Text('Purge all offline cached data from device'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _clearOfflineDownloadsAction();
+                  },
+                ),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -713,58 +827,6 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     );
   }
 
-  Future<void> _handleCheckIn(SpotCard spot) async {
-    if (_checkingInIds.contains(spot.id)) return;
-
-    setState(() => _checkingInIds.add(spot.id));
-
-    final result = await _crowdService.checkInToSpot(spot.id);
-    if (!mounted) return;
-
-    setState(() {
-      _checkingInIds.remove(spot.id);
-      if (result.success) {
-        SpotCard updateCard(SpotCard s) {
-          if (s.id != spot.id) return s;
-          return SpotCard(
-            id: s.id,
-            mapsLink: s.mapsLink,
-            infoParagraph: s.infoParagraph,
-            photoUrls: s.photoUrls,
-            spotName: s.spotName,
-            openHours: s.openHours,
-            practicalTips: s.practicalTips,
-            greetingCard: s.greetingCard,
-            isTouristTrap: s.isTouristTrap,
-            hourlyLimit: s.hourlyLimit,
-            currentVisitors: result.updatedVisitors,
-            vibeTags: s.vibeTags,
-            isVerified: s.isVerified,
-          );
-        }
-
-        _displayedSpots = _displayedSpots.map(updateCard).toList();
-        _allVerifiedSpots = _allVerifiedSpots.map(updateCard).toList();
-      }
-    });
-
-    if (result.success) {
-      await _offlineService.saveWalkOffline(
-        activeRoute: _displayedSpots,
-        backupPool: _allVerifiedSpots,
-      );
-    }
-
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(result.message),
-        backgroundColor:
-        result.success ? Colors.teal.shade800 : Colors.orange.shade900,
-      ),
-    );
-  }
-
   void _triggerPlanBSwap(int index) {
     final currentSpot = _displayedSpots[index];
     final activeIds = _displayedSpots.map((s) => s.id).toSet();
@@ -792,6 +854,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
           content: Text(
             'No backup spots left! Add a new gem or reset crowd counts.',
           ),
+          duration: Duration(seconds: 5),
         ),
       );
       return;
@@ -824,6 +887,7 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Plan B: Swapped to ${replacement.spotName}'),
+        duration: const Duration(seconds: 5),
         action: SnackBarAction(
           label: 'Undo',
           onPressed: () {
@@ -842,23 +906,46 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     );
   }
 
-  Future<void> _handleResetCrowds() async {
-    if (_isResetting) return;
-    setState(() => _isResetting = true);
+  Future<void> _confirmAndStopRoute() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Stop Walk Route?'),
+        content: const Text(
+          'Are you sure you want to stop this route? Your active walk will be ended.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Stop Route'),
+          ),
+        ],
+      ),
+    );
 
-    try {
-      await _crowdService.resetAllCrowdCounts();
-      await _loadSpots();
+    if (confirmed == true && mounted) {
+      await _offlineService.clearActiveWalk();
+      widget.onClearRoute?.call();
+      setState(() {
+        _displayedSpots.clear();
+        _swappedOutIds.clear();
+      });
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Demo Reset: All hourly crowd counts restored.'),
+          content: Text(
+            'Walk ended. Hope you enjoyed exploring the neighborhood!',
+          ),
+          duration: Duration(seconds: 5),
         ),
       );
-    } finally {
-      if (mounted) {
-        setState(() => _isResetting = false);
-      }
     }
   }
 
@@ -867,10 +954,10 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
     final backupCount = _allVerifiedSpots
         .where(
           (s) =>
-      !s.isTouristTrap &&
-          s.currentVisitors < s.hourlyLimit &&
-          !_displayedSpots.any((active) => active.id == s.id),
-    )
+              !s.isTouristTrap &&
+              s.currentVisitors < s.hourlyLimit &&
+              !_displayedSpots.any((active) => active.id == s.id),
+        )
         .length;
 
     return Scaffold(
@@ -878,49 +965,70 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
         title: const Text('Street Pocket Guide'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.document_scanner_outlined),
-            onPressed: _openOfflineSignScanner,
-            tooltip: 'Scan Sign / Menu (Offline)',
-          ),
-          IconButton(
-            icon: const Icon(Icons.offline_pin_outlined),
-            onPressed: _displayedSpots.isEmpty ? null : _saveCurrentWalkManually,
-            tooltip: 'Save Walk Offline',
-          ),
-          IconButton(
-            icon: _isResetting
-                ? const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-                : const Icon(Icons.restart_alt),
-            onPressed: _isResetting ? null : _handleResetCrowds,
-            tooltip: 'Reset Crowd Counts (Demo)',
-          ),
-          IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: _loadSpots,
             tooltip: 'Refresh Spots',
           ),
         ],
       ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: _showToolsModal,
+        tooltip: 'Pocket Guide Tools',
+        child: const Icon(Icons.offline_bolt_outlined),
+      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : _errorMessage != null
-          ? Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(_errorMessage!),
-        ),
-      )
-          : _displayedSpots.isEmpty
-          ? const Center(
-        child: Text(
-          'No spots available yet. Add one in Add Gem!',
-        ),
-      )
-          : ListView.builder(
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(_errorMessage!),
+                  ),
+                )
+              : _displayedSpots.isEmpty
+                  ? Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 32,
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.explore_outlined,
+                              size: 72,
+                              color: Colors.teal.shade300,
+                            ),
+                            const SizedBox(height: 16),
+                            const Text(
+                              'No Active Walk Route',
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Pick your vibes and group size in Match Vibe to build your tailored neighborhood walk. It will automatically check in and appear right here.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: Colors.grey.shade700,
+                                height: 1.4,
+                              ),
+                            ),
+                            const SizedBox(height: 24),
+                            FilledButton.icon(
+                              onPressed: widget.onNavigateToMatchVibe,
+                              icon: const Icon(Icons.tune),
+                              label: const Text('Build Route in Match Vibe'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
         padding: const EdgeInsets.all(16),
         itemCount: _displayedSpots.length + 1,
         itemBuilder: (context, index) {
@@ -966,22 +1074,42 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
                   child: Row(
-                    mainAxisAlignment:
-                    MainAxisAlignment.spaceBetween,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Active Walk (${_displayedSpots.length} Stops)',
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                        ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Active Walk (${_displayedSpots.length} Stops)',
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            '$backupCount Plan B backups ready',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.teal.shade800,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
                       ),
-                      Text(
-                        '$backupCount Plan B backups ready',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.teal.shade800,
-                          fontWeight: FontWeight.w600,
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.red.shade700,
+                          side: BorderSide(color: Colors.red.shade300),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                        ),
+                        onPressed: _confirmAndStopRoute,
+                        icon: const Icon(Icons.stop_circle, size: 16),
+                        label: const Text(
+                          'Stop Route',
+                          style: TextStyle(fontSize: 12),
                         ),
                       ),
                     ],
@@ -995,7 +1123,6 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
           final spot = _displayedSpots[spotIndex];
           final isFull =
               spot.currentVisitors >= spot.hourlyLimit;
-          final isCheckingIn = _checkingInIds.contains(spot.id);
 
           return Card(
             clipBehavior: Clip.antiAlias,
@@ -1191,18 +1318,6 @@ class _PocketGuideScreenState extends State<PocketGuideScreen> {
                               size: 18,
                             ),
                             label: const Text('Open in Maps'),
-                          ),
-                          FilledButton.tonalIcon(
-                            onPressed: (isFull || isCheckingIn)
-                                ? null
-                                : () => _handleCheckIn(spot),
-                            icon: const Icon(
-                              Icons.how_to_reg,
-                              size: 18,
-                            ),
-                            label: Text(
-                              isFull ? 'Spot Full' : 'Check In',
-                            ),
                           ),
                           OutlinedButton.icon(
                             onPressed: () => _playAudioCue(spot),

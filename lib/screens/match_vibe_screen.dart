@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
+import '../services/crowd_service.dart';
 import '../services/spot_service.dart';
 
 class MatchVibeScreen extends StatefulWidget {
@@ -24,10 +25,141 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
 
   final Set<String> _selectedVibes = {'Street Food', 'Heritage'};
   int _groupSize = 1;
+  int _stopCount = 3;
+  late final TextEditingController _stopCountController;
   List<SpotCard> _matchedRoute = [];
+  List<SpotCard> _uncrowdedPool = [];
   List<SpotCard> _crowdedOrTrapSpots = [];
   bool _isLoading = false;
   bool _hasGenerated = false;
+  bool _isStartingWalk = false;
+  final CrowdService _crowdService = CrowdService();
+
+  @override
+  void initState() {
+    super.initState();
+    _stopCountController = TextEditingController(text: '$_stopCount');
+  }
+
+  @override
+  void dispose() {
+    _stopCountController.dispose();
+    super.dispose();
+  }
+
+  void _swapRouteSpot(int index) {
+    if (index < 0 || index >= _matchedRoute.length) return;
+    final currentSpot = _matchedRoute[index];
+    final activeIds = _matchedRoute.map((s) => s.id).toSet();
+
+    var candidates = _uncrowdedPool.where((s) {
+      final remainingCapacity = s.hourlyLimit - s.currentVisitors;
+      return !activeIds.contains(s.id) &&
+          !s.isTouristTrap &&
+          remainingCapacity >= _groupSize;
+    }).toList();
+
+    if (candidates.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No other quiet spots matching your group size. You can pick from the crowded list below.',
+          ),
+          duration: Duration(seconds: 5),
+        ),
+      );
+      return;
+    }
+
+    candidates.sort((a, b) {
+      final overlapA =
+          a.vibeTags.where((t) => _selectedVibes.contains(t)).length;
+      final overlapB =
+          b.vibeTags.where((t) => _selectedVibes.contains(t)).length;
+      if (overlapB != overlapA) return overlapB.compareTo(overlapA);
+
+      final ratioA =
+          a.hourlyLimit > 0 ? a.currentVisitors / a.hourlyLimit : 1.0;
+      final ratioB =
+          b.hourlyLimit > 0 ? b.currentVisitors / b.hourlyLimit : 1.0;
+      return ratioA.compareTo(ratioB);
+    });
+
+    final replacement = candidates.first;
+
+    setState(() {
+      _matchedRoute[index] = replacement;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Swapped stop ${index + 1} to ${replacement.spotName}'),
+        duration: const Duration(seconds: 5),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            if (!mounted) return;
+            setState(() {
+              _matchedRoute[index] = currentSpot;
+            });
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleStartWalk() async {
+    if (_matchedRoute.isEmpty || widget.onStartWalk == null || _isStartingWalk) return;
+
+    setState(() => _isStartingWalk = true);
+
+    try {
+      final updatedSpots = <SpotCard>[];
+      for (final spot in _matchedRoute) {
+        final result = await _crowdService.checkInToSpot(spot.id);
+        if (result.success) {
+          updatedSpots.add(
+            SpotCard(
+              id: spot.id,
+              state: spot.state,
+              mapsLink: spot.mapsLink,
+              infoParagraph: spot.infoParagraph,
+              photoUrls: spot.photoUrls,
+              spotName: spot.spotName,
+              openHours: spot.openHours,
+              practicalTips: spot.practicalTips,
+              greetingCard: spot.greetingCard,
+              isTouristTrap: spot.isTouristTrap,
+              hourlyLimit: spot.hourlyLimit,
+              currentVisitors: result.updatedVisitors,
+              vibeTags: spot.vibeTags,
+              isVerified: spot.isVerified,
+            ),
+          );
+        } else {
+          updatedSpots.add(spot);
+        }
+      }
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Checked into ${updatedSpots.length} stops! Walk started in Pocket Guide.',
+          ),
+          duration: const Duration(seconds: 5),
+          backgroundColor: Colors.teal.shade800,
+        ),
+      );
+
+      widget.onStartWalk!(updatedSpots);
+    } finally {
+      if (mounted) {
+        setState(() => _isStartingWalk = false);
+      }
+    }
+  }
 
   Future<void> _generateRankedRoute() async {
     setState(() {
@@ -73,7 +205,8 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
 
     if (!mounted) return;
     setState(() {
-      _matchedRoute = uncrowdedValid.take(3).toList();
+      _uncrowdedPool = uncrowdedValid;
+      _matchedRoute = uncrowdedValid.take(_stopCount).toList();
       _crowdedOrTrapSpots = crowdedOrTraps;
       _isLoading = false;
     });
@@ -87,7 +220,7 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('${spot.spotName} added to your route.'),
-        duration: const Duration(seconds: 2),
+        duration: const Duration(seconds: 5),
       ),
     );
   }
@@ -110,7 +243,10 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!launched && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open Google Maps link.')),
+        const SnackBar(
+          content: Text('Could not open Google Maps link.'),
+          duration: Duration(seconds: 5),
+        ),
       );
     }
   }
@@ -165,11 +301,63 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
               );
             }).toList(),
           ),
+          const SizedBox(height: 16),
+          const Text(
+            'Number of Stops (1 - 5)',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Slider(
+                  value: _stopCount.toDouble(),
+                  min: 1,
+                  max: 5,
+                  divisions: 4,
+                  label: '$_stopCount Stops',
+                  onChanged: (val) {
+                    final intValue = val.round();
+                    setState(() {
+                      _stopCount = intValue;
+                      _stopCountController.text = '$intValue';
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 58,
+                child: TextField(
+                  controller: _stopCountController,
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                    isDense: true,
+                  ),
+                  onChanged: (text) {
+                    final val = int.tryParse(text.trim());
+                    if (val != null &&
+                        val >= 1 &&
+                        val <= 5 &&
+                        val != _stopCount) {
+                      setState(() {
+                        _stopCount = val;
+                      });
+                    }
+                  },
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 18),
           FilledButton.icon(
             onPressed: _isLoading ? null : _generateRankedRoute,
             icon: const Icon(Icons.route),
-            label: const Text('Build 3-Stop Uncrowded Route'),
+            label: Text('Build $_stopCount-Stop Uncrowded Route'),
           ),
           const SizedBox(height: 20),
           if (_isLoading)
@@ -186,9 +374,16 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
                 ),
                 if (_matchedRoute.isNotEmpty && widget.onStartWalk != null)
                   FilledButton.tonalIcon(
-                    onPressed: () => widget.onStartWalk!(_matchedRoute),
-                    icon: const Icon(Icons.directions_walk, size: 18),
-                    label: const Text('Start Walk'),
+                    onPressed: _isStartingWalk ? null : _handleStartWalk,
+                    icon: _isStartingWalk
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.directions_walk, size: 18),
+                    label:
+                        Text(_isStartingWalk ? 'Checking In...' : 'Start Walk'),
                   ),
               ],
             ),
@@ -310,13 +505,22 @@ class _MatchVibeScreenState extends State<MatchVibeScreen> {
                           }).toList(),
                         ),
                         const SizedBox(height: 10),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton.icon(
-                            onPressed: () => _openMapsLink(spot.mapsLink),
-                            icon: const Icon(Icons.directions, size: 18),
-                            label: const Text('Preview in Maps'),
-                          ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.end,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () => _swapRouteSpot(entry.key),
+                              icon: const Icon(Icons.swap_horiz, size: 16),
+                              label: const Text('Change Location'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => _openMapsLink(spot.mapsLink),
+                              icon: const Icon(Icons.directions, size: 18),
+                              label: const Text('Preview in Maps'),
+                            ),
+                          ],
                         ),
                       ],
                     ),

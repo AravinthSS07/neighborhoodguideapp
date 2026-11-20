@@ -57,6 +57,14 @@ class OfflineService {
     await _box.put(_routeKey, jsonEncode(payload));
   }
 
+  Future<void> clearActiveWalk() async {
+    await _box.delete(_routeKey);
+  }
+
+  Future<void> clearAllOfflineVault() async {
+    await _box.clear();
+  }
+
   OfflineWalkSnapshot? loadOfflineWalk() {
     final raw = _box.get(_routeKey);
     if (raw is! String || raw.isEmpty) return null;

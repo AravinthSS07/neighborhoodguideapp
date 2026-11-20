@@ -85,7 +85,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!launched && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not open Google Maps link.')),
+        const SnackBar(
+          content: Text('Could not open Google Maps link.'),
+          duration: Duration(seconds: 5),
+        ),
       );
     }
   }

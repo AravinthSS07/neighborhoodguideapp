@@ -70,12 +70,28 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     });
   }
 
+  void _clearRoute() {
+    setState(() {
+      _customRoute = null;
+    });
+  }
+
+  void _navigateToMatchVibe() {
+    setState(() {
+      _selectedIndex = 1;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final screens = [
       DiscoverScreen(onOpenWalkWithSpots: _openPocketGuideWithRoute),
       MatchVibeScreen(onStartWalk: _openPocketGuideWithRoute),
-      PocketGuideScreen(initialRoute: _customRoute),
+      PocketGuideScreen(
+        initialRoute: _customRoute,
+        onClearRoute: _clearRoute,
+        onNavigateToMatchVibe: _navigateToMatchVibe,
+      ),
       const AddGemScreen(),
     ];
 
