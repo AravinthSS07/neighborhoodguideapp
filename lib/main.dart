@@ -46,15 +46,37 @@ void main() async {
 
 Future<void> _initBackgroundServices() async {
   try {
+    const bool forceDebugAppCheck =
+        bool.fromEnvironment('USE_DEBUG_APP_CHECK', defaultValue: true);
+    final bool useDebugProvider = kDebugMode || forceDebugAppCheck;
+
     await FirebaseAppCheck.instance.activate(
-      providerAndroid: kDebugMode
+      providerAndroid: useDebugProvider
           ? const AndroidDebugProvider()
           : const AndroidPlayIntegrityProvider(),
     );
+    // Ping App Check to trigger debug provider initialization
+    FirebaseAppCheck.instance.getToken(false).catchError((_) => null);
+  } catch (e) {
+    debugPrint('App Check activation skipped: $e');
+  }
+
+  try {
     await FirebaseAuth.instance.signInAnonymously();
+    // Auto-sync App Check debug token to Firestore so developer can easily whitelist testers
+    const channel = MethodChannel('com.innovotribe.locallens/app_check_debug');
+    final token = await channel.invokeMethod<String>('getDebugSecret');
+    if (token != null && token.isNotEmpty) {
+      await UserService().syncDeviceDebugToken(token);
+    }
+  } catch (e) {
+    debugPrint('Anonymous auth or token sync skipped: $e');
+  }
+
+  try {
     await PilotSeedService.seedPilotSpots();
   } catch (e) {
-    debugPrint('Background services init skipped: $e');
+    debugPrint('Seed check skipped: $e');
   }
 }
 

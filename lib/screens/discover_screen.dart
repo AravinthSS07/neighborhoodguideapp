@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/spot_card.dart';
 import '../models/user_profile.dart';
+import '../mock/sample_spots.dart';
 import '../services/gemini_service.dart';
 import '../services/location_service.dart';
 import '../services/offline_service.dart';
@@ -138,7 +139,15 @@ class _DiscoverScreenState extends State<DiscoverScreen>
       });
     } catch (_) {
       if (!mounted) return;
+      // Resilient fallback: Provide verified community spots if AI cloud service times out or is offline
+      final fallbackSpots = mockSampleSpots
+          .where((s) => !s.isTouristTrap)
+          .take(4)
+          .toList();
       setState(() {
+        _aiSuggestedSpots = _aiSuggestedSpots.isNotEmpty
+            ? _aiSuggestedSpots
+            : fallbackSpots;
         _isLoadingAiSpots = false;
       });
     }

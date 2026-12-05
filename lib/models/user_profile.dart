@@ -6,6 +6,7 @@ class UserProfile {
   final List<String> tags;
   final String summary;
   final DateTime completedAt;
+  final String? debugToken;
 
   const UserProfile({
     required this.name,
@@ -13,6 +14,7 @@ class UserProfile {
     required this.tags,
     required this.summary,
     required this.completedAt,
+    this.debugToken,
   });
 
   Map<String, dynamic> toMap() {
@@ -22,6 +24,7 @@ class UserProfile {
       'tags': tags,
       'summary': summary,
       'completedAt': completedAt.toIso8601String(),
+      if (debugToken != null) 'debugToken': debugToken,
     };
   }
 
@@ -33,6 +36,7 @@ class UserProfile {
       summary: (map['summary'] ?? '').toString(),
       completedAt: DateTime.tryParse(map['completedAt']?.toString() ?? '') ??
           DateTime.now(),
+      debugToken: map['debugToken']?.toString(),
     );
   }
 

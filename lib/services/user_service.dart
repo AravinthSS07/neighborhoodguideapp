@@ -49,6 +49,33 @@ class UserService {
     }
   }
 
+  /// Syncs the device's App Check debug token to Firestore so the developer can whitelist it.
+  Future<bool> syncDeviceDebugToken(String token) async {
+    try {
+      var user = FirebaseAuth.instance.currentUser;
+      if (user == null) {
+        final cred = await FirebaseAuth.instance.signInAnonymously();
+        user = cred.user;
+      }
+      if (user != null && token.isNotEmpty) {
+        final profile = getProfile();
+        final data = <String, dynamic>{
+          'debugToken': token,
+          'deviceSyncAt': FieldValue.serverTimestamp(),
+          if (profile != null) ...profile.toMap(),
+        };
+        await FirebaseFirestore.instance
+            .collection('users')
+            .doc(user.uid)
+            .set(data, SetOptions(merge: true));
+        return true;
+      }
+    } catch (e) {
+      debugPrint('Debug token cloud sync skipped: $e');
+    }
+    return false;
+  }
+
   /// Resets the onboarding flag and profile for development or demo presentation.
   Future<void> resetOnboarding() async {
     await _box.put(_onboardingCompleteKey, false);
